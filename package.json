@@ -1,6 +1,6 @@
 {
   "name": "synapse-brain",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "type": "module",
   "description": "Local memory for AI agents that says \"not sure\" instead of guessing. One-line MCP setup, live memory map, no dependencies.",
   "engines": {
