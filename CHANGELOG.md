@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.1
 
 - Online landing page fits phone screens: the sign-up form no longer runs past the right edge below about 430px wide.
 
