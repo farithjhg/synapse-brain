@@ -1,0 +1,56 @@
+# Running Synapse online
+
+`synapse cloud` runs the hosted version: a landing page where anyone can create a private memory, a remote MCP endpoint per memory, and each person's memory map. One process, Node 22.5+ and a disk; no database server.
+
+## Try it on your computer
+
+```bash
+SYNAPSE_HOME=/tmp/synapse-cloud node src/cli.js cloud
+# open http://localhost:8787 and create a memory
+```
+
+## Deploy with Docker
+
+```bash
+docker build -t synapse .
+docker run -d -p 8787:8787 -v synapse-data:/data \
+  -e SYNAPSE_PUBLIC_URL=https://memory.example.com synapse
+```
+
+Put it behind HTTPS (Caddy, nginx, or your host's load balancer). **HTTPS is required**: the memory link is the password.
+
+With recall by meaning (recommended, about 2 GB RAM extra):
+
+```bash
+SYNAPSE_PUBLIC_URL=https://memory.example.com docker compose up -d
+docker compose exec ollama ollama pull embeddinggemma
+```
+
+Synapse notices the model within a minute; until then it uses keyword recall.
+
+Any host that runs a container with a persistent volume works: a small VPS, Fly.io (with a volume mounted at `/data`), Railway, or Render (with a disk). Serverless platforms without a disk do not.
+
+## Settings
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `SYNAPSE_PUBLIC_URL` | from the request | Address used in the links people copy. Set it in production. |
+| `PORT`, `HOST` | `8787`, `0.0.0.0` | Where the server listens |
+| `BRAIN_DATA_DIR` | `~/.synapse/cloud` | Accounts database and one folder per memory |
+| `SYNAPSE_EMBEDDING` | `auto` | `auto`, `ollama` or `none` |
+| `SYNAPSE_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address |
+| `SYNAPSE_EMBEDDING_MODEL` | `embeddinggemma` | Embedding model name in Ollama |
+
+Limits are set in `config.json` under `"cloud"`: `maxFactsPerMemory` (20,000), `requestsPerMinutePerMemory` (240), `signupsPerHourPerIp` (10), `maxOpenMemories` (200), `idleCloseMs` (10 minutes).
+
+## Data and backups
+
+- `accounts.db` holds names and **hashes** of memory links, never the links themselves.
+- `users/<id>/synapse.db` is one person's memory. Deleting a memory from its Connect page deletes that folder.
+- Back up by copying the data folder (SQLite WAL files included) or by using `sqlite3 .backup` per file.
+
+## Before you invite people you don't know
+
+- Memory links work like passwords and can't be reset. That's fine for a friends beta. A public launch needs OAuth sign-in, which is on the roadmap.
+- The server operator can read every memory on disk. Say so in your privacy note.
+- Secrets are refused at write time, but people can still store personal information. Keep the disk encrypted and backups private.

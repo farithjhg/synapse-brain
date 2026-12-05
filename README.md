@@ -1,0 +1,122 @@
+# Synapse
+
+**A memory your AI shares across apps, that you can see, and that says "not sure" instead of making things up.**
+
+Your AI forgets you every chat. Built-in memories are locked to one app and hard to inspect. Synapse is one memory for Claude, Cursor, Claude Code and any app that speaks MCP. You teach it once, it's there everywhere, and a live map shows exactly what it knows.
+
+<!-- TODO before launch: a 20-second GIF of the memory map lighting up on a recall -->
+
+## Two ways to use it
+
+### Online (nothing to install)
+
+Open a Synapse server, name your memory, and paste the link it gives you into your AI app:
+
+- **Claude** (web, desktop, mobile): Settings → Connectors → Add custom connector, then paste the link.
+- **Claude Code:** `claude mcp add --transport http synapse <your link>`
+- **Cursor:** add `{"mcpServers": {"synapse": {"url": "<your link>"}}}` to `~/.cursor/mcp.json`
+
+To run your own server for friends or a team, see [docs/DEPLOY.md](docs/DEPLOY.md). It's one Docker container with a disk.
+
+### On your computer (everything stays local)
+
+```bash
+npx synapse-brain init
+```
+
+It finds Claude Code, Claude Desktop, Cursor and Windsurf, and adds Synapse to each. It keeps your other servers and saves a `.bak` of every file it touches. Restart the app and tell your assistant something worth remembering.
+
+To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
+
+**From source** (before the package is on npm, or to hack on it): needs Node 22.5 or newer, nothing to install.
+
+```bash
+git clone https://github.com/farithjhg/synapse-brain.git synapse && cd synapse
+node src/cli.js demo     # demo memory map
+node src/cli.js init     # connect your apps to this checkout
+```
+
+`npm link` once in the folder gives you the `synapse` command everywhere.
+
+## What makes it different
+
+- **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown", and your AI asks you instead of guessing.
+- **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
+- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. Facts marked wrong fade faster, and contradictions wait in a review queue for you.
+- **It refuses secrets.** Passwords, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
+- **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
+
+## Does it work?
+
+Measured on [ABCD](https://github.com/asappresearch/abcd), a public customer-support dataset: 1,004 held-out customer conversations to route to one of 55 procedures, through the real MCP server.
+
+| Recall mode | Answers | Right when it answers | Right procedure first |
+| --- | --- | --- | --- |
+| Keywords only | 24% | 53% | 39% |
+| With local embeddings (Ollama + EmbeddingGemma) | 57% | **86%** | 67% |
+
+**Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row).
+
+**Speed** (`scripts/scale-bench.mjs`, synthetic facts, one laptop core):
+
+| Facts | Recall (keywords) | Recall (embeddings) | Remember | Consolidate |
+| --- | --- | --- | --- | --- |
+| 10,000 | 2 ms | 9 ms | 2 ms | 0.5 s |
+| 100,000 | 24 ms | 101 ms | under 1 ms | 13.5 s |
+
+Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on Apple silicon).
+
+**Honest limits:**
+
+- ABCD is a routing task, not personal memory, and a personal-memory benchmark is still to do.
+- Online memories are reached through a secret link rather than a sign-in, which is fine for friends but not yet for a public launch.
+- See [docs/PRODUCT.md](docs/PRODUCT.md) for the full review.
+
+## What your AI gets
+
+| Tool | What it does |
+| --- | --- |
+| `recall` | Answer from memory, or say it's uncertain or unknown |
+| `remember` | Store a durable fact; the same question again updates it |
+| `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links |
+| `feedback` | Mark an answer helpful, wrong or outdated |
+| `review` | Approve or discard changes waiting for a decision |
+| `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
+
+The server also tells agents what's worth storing: preferences, decisions, conventions, people and fixes. It tells them not to store chit-chat or guesses.
+
+## Command line
+
+```bash
+synapse init [--client cursor] [--dry-run] [--force]   # set up local agent apps
+synapse demo                                           # demo memory map
+synapse serve                                          # local memory map only
+synapse cloud                                          # online multi-user server
+synapse remember "Where are the runbooks?" "infra repo, runbooks/"
+synapse recall "where are the runbooks"
+```
+
+## Configuration
+
+Local mode keeps everything in `~/.synapse` (change it with `SYNAPSE_HOME`): `config.json`, `data/synapse.db`, and optional `data/credentials.json`. See `config.example.json`. You can edit recall thresholds and curation policies live on the Config page.
+
+An LLM fallback (your Anthropic key answers unknown questions) exists but is **off by default**. When it is on, its answers are held in Review until you approve them, so they never become memory on their own. The agent calling Synapse is already an LLM, and memory should only hold what someone actually taught it.
+
+## Security
+
+- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it.
+- **Online mode:**
+  - Memory links are random 256-bit tokens, stored only as hashes.
+  - Every memory is a separate database.
+  - Pages send no referrer, so links don't leak.
+  - Request rates, sign-ups and memory size are limited.
+  - Server settings can't be changed from a memory.
+
+## Development
+
+```bash
+npm test                              # 66 tests, no dependencies to install
+node scripts/scale-bench.mjs 10000    # speed at size
+```
+
+MIT licensed. Issues and pull requests welcome.

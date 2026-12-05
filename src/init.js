@@ -1,0 +1,184 @@
+/**
+ * `synapse init`: register Synapse as an MCP server with the agent apps found
+ * on this computer. Each config file is merged, never replaced: other servers
+ * are kept, the old file is copied to <file>.bak, and a file that is not valid
+ * JSON is left alone.
+ */
+import { execFileSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join, sep } from 'node:path'
+import { ROOT } from './config.js'
+
+/** The npm package name, from package.json, so a rename can't leave init behind. */
+export const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name
+
+/** How an agent app should start Synapse: through npx when installed that way, else this checkout. */
+export function serverCommand({ root = ROOT, execPath = process.execPath } = {}) {
+  const viaPackageManager = root.includes(`${sep}_npx${sep}`) || root.includes(`${sep}node_modules${sep}`)
+  if (viaPackageManager) return { command: 'npx', args: ['-y', PACKAGE_NAME, 'mcp'] }
+  return { command: execPath, args: [join(root, 'src', 'cli.js'), 'mcp'] }
+}
+
+/** The apps Synapse knows how to set up, with where each keeps its MCP servers. */
+export function knownClients({ home = homedir(), platform = process.platform, env = process.env } = {}) {
+  const desktopDir =
+    platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'Claude')
+      : platform === 'win32'
+        ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude')
+        : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude')
+  return [
+    {
+      id: 'claude-code',
+      name: 'Claude Code',
+      kind: 'cli',
+      bin: 'claude',
+      // The installer puts `claude` here, and these folders are often missing from PATH.
+      fallbacks: [join(home, '.local', 'bin', 'claude'), join(home, '.claude', 'local', 'claude')],
+    },
+    { id: 'claude-desktop', name: 'Claude Desktop', kind: 'json', dir: desktopDir, file: join(desktopDir, 'claude_desktop_config.json') },
+    { id: 'cursor', name: 'Cursor', kind: 'json', dir: join(home, '.cursor'), file: join(home, '.cursor', 'mcp.json') },
+    { id: 'windsurf', name: 'Windsurf', kind: 'json', dir: join(home, '.codeium', 'windsurf'), file: join(home, '.codeium', 'windsurf', 'mcp_config.json') },
+  ]
+}
+
+function defaultRun(bin, args) {
+  return execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' })
+}
+
+/** The first of `bin` and its fallback paths that runs, or null. */
+function findBinary(bin, fallbacks, run) {
+  for (const candidate of [bin, ...fallbacks]) {
+    try {
+      run(candidate, ['--version'])
+      return candidate
+    } catch {}
+  }
+  return null
+}
+
+function sameServer(a, b) {
+  return a && b && a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? [])
+}
+
+function setupJson(client, name, server, { dryRun, force }) {
+  let file = {}
+  if (existsSync(client.file)) {
+    const text = readFileSync(client.file, 'utf8')
+    try {
+      file = text.trim() ? JSON.parse(text) : {}
+    } catch (error) {
+      return { status: 'error', detail: `${client.file} is not valid JSON, left unchanged (${error.message})` }
+    }
+  }
+  const servers = file.mcpServers && typeof file.mcpServers === 'object' ? file.mcpServers : {}
+  const existing = servers[name]
+  if (sameServer(existing, server)) return { status: 'unchanged', detail: client.file }
+  if (existing && !force) {
+    return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
+  }
+  if (dryRun) return { status: 'would-add', detail: client.file }
+  file.mcpServers = { ...servers, [name]: server }
+  mkdirSync(dirname(client.file), { recursive: true })
+  if (existsSync(client.file)) copyFileSync(client.file, `${client.file}.bak`)
+  const temp = `${client.file}.${process.pid}.tmp`
+  writeFileSync(temp, `${JSON.stringify(file, null, 2)}\n`)
+  renameSync(temp, client.file)
+  return { status: existing ? 'replaced' : 'added', detail: client.file }
+}
+
+function setupClaudeCode(client, name, server, { dryRun, force, run }) {
+  const add = ['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args]
+  const shown = `claude ${add.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')}`
+  if (dryRun) return { status: 'would-add', detail: shown }
+  try {
+    run(client.bin, add)
+    return { status: 'added', detail: 'user scope (all projects)' }
+  } catch (error) {
+    const message = `${error.stderr ?? ''}${error.stdout ?? ''}${error.message ?? ''}`
+    if (/already exists/i.test(message)) {
+      if (!force) return { status: 'skipped', detail: `"${name}" already exists in Claude Code; rerun with --force to replace it` }
+      try {
+        run(client.bin, ['mcp', 'remove', '--scope', 'user', name])
+        run(client.bin, add)
+        return { status: 'replaced', detail: 'user scope (all projects)' }
+      } catch (retry) {
+        return { status: 'error', detail: String(retry.message).split('\n')[0] }
+      }
+    }
+    return { status: 'error', detail: `${String(error.message).split('\n')[0]}. Run it yourself: ${shown}` }
+  }
+}
+
+/**
+ * Set up every detected app, or the ones named in `only`. With `all`, apps
+ * that were not detected are included too (useful with dryRun).
+ */
+export function runInit(options = {}) {
+  const {
+    name = 'synapse',
+    only = [],
+    all = false,
+    dryRun = false,
+    force = false,
+    run = defaultRun,
+    server = serverCommand(),
+  } = options
+  const clients = knownClients(options)
+  const unknown = only.filter((id) => !clients.some((client) => client.id === id))
+  if (unknown.length) throw new Error(`unknown app: ${unknown.join(', ')}. Known: ${clients.map((c) => c.id).join(', ')}`)
+
+  const results = []
+  for (const client of clients) {
+    if (only.length && !only.includes(client.id)) continue
+    let detected
+    if (client.kind === 'cli') {
+      const found = findBinary(client.bin, client.fallbacks ?? [], run)
+      if (found) client.bin = found
+      detected = Boolean(found)
+    } else {
+      detected = existsSync(client.dir)
+    }
+    if (!detected && !all && !only.length) {
+      results.push({ id: client.id, name: client.name, status: 'not-found' })
+      continue
+    }
+    const result =
+      client.kind === 'cli'
+        ? detected
+          ? setupClaudeCode(client, name, server, { dryRun, force, run })
+          : { status: dryRun ? 'would-add' : 'not-found', detail: `claude ${['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args].join(' ')}` }
+        : setupJson(client, name, server, { dryRun, force })
+    results.push({ id: client.id, name: client.name, ...result })
+  }
+  return { server, results }
+}
+
+const LABEL = {
+  added: 'added',
+  replaced: 'replaced',
+  unchanged: 'already set up',
+  'would-add': 'would add',
+  skipped: 'skipped',
+  error: 'error',
+  'not-found': 'not found',
+}
+
+export function formatInit({ server, results }, { dryRun = false, dashboard = 'http://127.0.0.1:4319' } = {}) {
+  const lines = [dryRun ? 'Synapse init (dry run, nothing written)' : 'Synapse init', '']
+  lines.push(`  server: ${server.command} ${server.args.join(' ')}`, '')
+  for (const result of results) {
+    const mark = { added: '✓', replaced: '✓', unchanged: '✓', 'would-add': '•', skipped: '!', error: '✗', 'not-found': '–' }[result.status]
+    lines.push(`  ${mark} ${result.name.padEnd(15)} ${LABEL[result.status]}${result.detail ? `  ${result.detail}` : ''}`)
+  }
+  const changed = results.some((result) => ['added', 'replaced'].includes(result.status))
+  lines.push('')
+  if (changed) lines.push('Next: restart those apps, then ask your agent to remember something.')
+  if (!results.some((result) => result.status !== 'not-found')) {
+    lines.push('No supported app found. Name one with --client claude-code|claude-desktop|cursor|windsurf.')
+  }
+  lines.push(`Memory map: ${dashboard} (opens while an agent is connected, or run: synapse serve)`)
+  lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')
+  return `${lines.join('\n')}\n`
+}

@@ -1,0 +1,114 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { tempDir, testBrain } from './helpers.js'
+import { extractEntities } from '../src/embed.js'
+
+test('entities are extracted from names, acronyms and connectors', () => {
+  const names = (text) => extractEntities(text).map((entity) => entity.name)
+  assert.deepEqual(names('Who wrote the novel Dune by Frank Herbert?'), ['Dune', 'Frank Herbert'])
+  assert.deepEqual(names('What is the Model Context Protocol (MCP)?'), ['Model Context Protocol', 'MCP'])
+  assert.deepEqual(names('Hello! I forgot my password.'), [])
+  assert.deepEqual(names('Hi, my name is Ana Lee'), ['Ana Lee'])
+  assert.deepEqual(names('Bank of America'), ['Bank of America'])
+})
+
+test('facts that mention the same entity can be traversed across', async () => {
+  const { brain } = testBrain(tempDir())
+  const dune = brain.remember({ question: 'Who wrote the novel Dune?', answer: 'Frank Herbert wrote Dune in 1965.' })
+  const born = brain.remember({ question: 'Where was Frank Herbert born?', answer: 'Frank Herbert was born in Tacoma, Washington.' })
+  brain.remember({ question: 'What is the capital of France?', answer: 'Paris.' })
+
+  const walk = brain.traverse({ start: 'Frank Herbert', depth: 1 })
+  assert.equal(walk.start.type, 'entity')
+  const factIds = walk.nodes.filter((node) => node.type === 'fact').map((node) => node.id).sort()
+  assert.deepEqual(factIds, [dune.id, born.id].sort())
+  assert.ok(walk.edges.every((edge) => edge.relation === 'mentions'))
+
+  // Two hops from one fact reach the other through the shared entity.
+  const twoHops = brain.traverse({ start: dune.id, depth: 2 })
+  assert.ok(twoHops.nodes.some((node) => node.id === born.id && node.depth === 2))
+  assert.ok(brain.searchKeywords('Herbert').entities.some((entity) => entity.name === 'Frank Herbert'))
+  brain.close()
+})
+
+test('dream resolves acronyms, links shared entities and flags contradictions', async () => {
+  const { brain } = testBrain(tempDir(), { brain: { dedupeThreshold: 0.99, mergeCoverage: 1.01 } })
+  brain.remember({ question: 'What does the Model Context Protocol do?', answer: 'It connects agents to tools.' })
+  brain.remember({ question: 'Who maintains MCP?', answer: 'An open-source community.' })
+  const old = brain.remember({ question: 'What port does the Synapse dashboard use?', answer: 'Port 4319 on localhost.' })
+  const fresh = brain.remember({ question: 'What port does the Synapse dashboard use by default?', answer: 'It listens on 8080.' })
+  brain.relate({ from: old.id, to: fresh.id, relation: 'associates' })
+
+  const report = brain.dream().enrichment
+  assert.ok(report.entitiesMerged >= 1, 'MCP merged into Model Context Protocol')
+  const walk = brain.traverse({ start: 'MCP', depth: 1 })
+  assert.equal(walk.start.label, 'Model Context Protocol')
+  assert.equal(walk.nodes.filter((node) => node.type === 'fact').length, 2)
+
+  assert.ok(report.contradictions >= 1)
+  const queue = brain.review({ action: 'list' })
+  const contradiction = queue.proposals.find((proposal) => proposal.kind === 'contradiction')
+  assert.ok(contradiction)
+  assert.throws(() => brain.review({ action: 'apply', id: contradiction.id }), /keep/)
+  const applied = brain.review({ action: 'apply', id: contradiction.id, keep: fresh.id })
+  assert.equal(applied.proposal.status, 'applied')
+  assert.equal(applied.removed, old.id)
+  brain.close()
+})
+
+test('look-alike facts are queued for review and can be merged', async () => {
+  const { brain } = testBrain(tempDir(), { brain: { dedupeThreshold: 0.3 } })
+  const stain = brain.remember({ question: 'How do I return a shirt due to a stain?', answer: 'Refund the stained item.' })
+  const size = brain.remember({ question: 'How do I return a shirt due to the wrong size?', answer: 'Exchange it for another size.' })
+  assert.ok(size.proposalId)
+  const applied = brain.review({ action: 'apply', id: size.proposalId })
+  assert.equal(applied.into, stain.id)
+  assert.equal(brain.stats().counts.neurons, 1)
+  brain.close()
+})
+
+test('LLM answers can be held for review instead of stored', async () => {
+  const { brain } = testBrain(tempDir(), { curation: { llmAnswers: 'review' }, llm: { enabled: true, apiKey: 'k' } })
+  // Stub the network call: the policy, not the transport, is under test.
+  const llm = await import('../src/llm.js')
+  assert.ok(llm)
+  brain.apiKey = 'k'
+  const realFetch = globalThis.fetch
+  globalThis.fetch = async () => new Response(JSON.stringify({ content: [{ type: 'text', text: 'Frank Herbert.' }] }), { status: 200 })
+  try {
+    const answer = await brain.recall('Who wrote the novel Dune?')
+    assert.equal(answer.source, 'llm')
+    assert.ok(answer.proposalId)
+    assert.equal(brain.stats().counts.neurons, 0)
+    brain.review({ action: 'apply', id: answer.proposalId })
+    const hit = await brain.recall('Who wrote the novel Dune?')
+    assert.equal(hit.source, 'memory')
+    assert.equal(hit.verified, true)
+  } finally {
+    globalThis.fetch = realFetch
+    brain.close()
+  }
+})
+
+test('recall explains itself and feedback adjusts the fact', async () => {
+  const { brain } = testBrain(tempDir())
+  const fact = brain.remember({ question: 'Who wrote the novel Dune?', answer: 'Frank Herbert.' })
+  const events = []
+  brain.events.on('event', (event) => events.push(event.type))
+  const hit = await brain.recall('Who wrote the novel Dune?')
+  assert.equal(hit.provenance.factId, fact.id)
+  assert.equal(hit.provenance.match, 'exact question')
+  assert.deepEqual(hit.provenance.sharedEntities, ['Dune'])
+  assert.ok(events.includes('recall'))
+
+  const before = hit.neuron.strength
+  const good = brain.feedback({ id: fact.id, verdict: 'helpful' })
+  assert.ok(good.strength > before)
+  const bad = brain.feedback({ id: fact.id, verdict: 'wrong', note: 'It was a different author.' })
+  assert.equal(bad.proposal.kind, 'flagged')
+  assert.throws(() => brain.feedback({ id: fact.id, verdict: 'meh' }), /verdict/)
+  const removed = brain.review({ action: 'apply', id: bad.proposal.id })
+  assert.equal(removed.removed, fact.id)
+  assert.equal(brain.stats().counts.neurons, 0)
+  brain.close()
+})

@@ -1,0 +1,28 @@
+# Synapse online service with recall by meaning (Ollama + EmbeddingGemma).
+#   docker compose up -d
+#   docker compose exec ollama ollama pull embeddinggemma
+# Set SYNAPSE_PUBLIC_URL to the address people use, e.g. https://memory.example.com
+services:
+  synapse:
+    build: .
+    ports:
+      - "8787:8787"
+    environment:
+      SYNAPSE_PUBLIC_URL: ${SYNAPSE_PUBLIC_URL:-http://localhost:8787}
+      SYNAPSE_OLLAMA_URL: http://ollama:11434
+      SYNAPSE_EMBEDDING_MODEL: embeddinggemma
+    volumes:
+      - synapse-data:/data
+    depends_on:
+      - ollama
+    restart: unless-stopped
+
+  ollama:
+    image: ollama/ollama
+    volumes:
+      - ollama-models:/root/.ollama
+    restart: unless-stopped
+
+volumes:
+  synapse-data:
+  ollama-models:

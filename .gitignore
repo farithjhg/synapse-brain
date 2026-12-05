@@ -1,0 +1,17 @@
+node_modules/
+.npm-cache/
+.tools/
+
+# Your memory, settings and secrets stay on your machine
+data/
+config.json
+config.json.bak
+.env
+*.tmp
+
+# Local tooling
+.claude/launch.json
+.DS_Store
+
+# Personal DeepSeek Harness hookup (has local paths)
+bundle/

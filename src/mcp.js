@@ -1,0 +1,323 @@
+import { createInterface } from 'node:readline'
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const { version: PKG_VERSION } = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+)
+
+/**
+ * Minimal, dependency-free MCP server over stdio (newline-delimited JSON-RPC
+ * 2.0). It serves the 2025 protocol revisions that current MCP clients offer;
+ * a `server/discover` probe (2026 negotiation) is answered with Method not
+ * found, which clients treat as the legacy handshake.
+ */
+
+const SERVER_INFO = { name: 'synapse-brain', version: PKG_VERSION }
+const SUPPORTED_VERSIONS = new Set(['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'])
+const LATEST = '2025-11-25'
+
+const INSTRUCTIONS = `Synapse is the user's long-term memory, shared across their AI apps and sessions. The user can see and edit everything in it, so keep it accurate and useful.
+
+When to recall:
+- At the start of a task, and whenever the user refers to something they may have told you before (their preferences, projects, people, decisions, conventions), call recall with a self-contained question (resolve "it", "that project", etc.).
+- source "memory" means a stored fact clearly matched: use it. "uncertain" means no fact clearly answers: the closest matches come with their answers; use one only if it really answers the question, otherwise ask.  Anything else means memory does not know: do not guess from it.
+
+What to remember (call remember with a self-contained question and a complete answer):
+- Durable facts: the user's preferences and how they like to work, project conventions and setup, decisions and their reasons, people and roles, recurring problems and their fixes.
+- When the user corrects something, remember the corrected answer with the same question; it replaces the old one.
+- Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
+
+After using a recalled fact, call feedback with its id: helpful, wrong or outdated. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+
+const textResult = (value) => ({
+  content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+  isError: false,
+})
+
+const errorResult = (message) => ({
+  content: [{ type: 'text', text: `Synapse error: ${message}` }],
+  isError: true,
+})
+
+const TOOLS = [
+  {
+    name: 'recall',
+    title: 'Recall a fact',
+    description:
+      'Ask the user\'s memory a question. Returns a stored answer only when one fact clearly matches (source "memory"); says "uncertain" when several facts are close; otherwise reports that memory does not know. Call it before answering anything the user may have told you before.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'A self-contained question or statement to recall.' },
+        topK: { type: 'number', description: 'Maximum related facts to return (default 5).' },
+        minScore: {
+          type: 'number',
+          description: 'Similarity needed to answer from memory, 0..1 (default from config, 0.65).',
+        },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'remember',
+    title: 'Teach a fact',
+    description:
+      'Store a durable fact as a self-contained question and its complete answer, e.g. question "Which package manager does the user prefer?", answer "pnpm, never npm or yarn." The same question again updates the fact instead of duplicating it. Secrets (passwords, keys, tokens, card numbers) are refused.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        question: { type: 'string', description: 'Canonical, self-contained question or fact statement.' },
+        answer: { type: 'string', description: 'The complete answer to remember.' },
+        tags: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional regions/topics, e.g. ["work", "kubernetes"].',
+        },
+        importance: { type: 'number', description: '0..1, higher resists decay (default 0.5).' },
+        source: { type: 'string', description: 'Provenance label (default "agent").' },
+        confidence: { type: 'number', description: '0..1 confidence in the answer.' },
+        aliases: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Alternative phrasings of the question, e.g. an acronym and its expansion.',
+        },
+      },
+      required: ['question', 'answer'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'search',
+    title: 'Search memory',
+    description:
+      'Browse stored facts by similarity and tags. Returns ranked matches with short answer previews, plus entities (people, products, acronyms) whose names match the query; pass an entity name to traverse to see every fact about it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        query: { type: 'string', description: 'Text to search for.' },
+        limit: { type: 'number', description: 'Maximum matches (default 10).' },
+        tags: { type: 'array', items: { type: 'string' }, description: 'Only facts with at least one of these tags.' },
+      },
+      required: ['query'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'relate',
+    title: 'Connect two facts',
+    description: 'Create or strengthen a synapse between two stored facts, given their ids or exact questions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'Neuron id (n_...) or exact question.' },
+        to: { type: 'string', description: 'Neuron id (n_...) or exact question.' },
+        relation: { type: 'string', description: 'Label such as "causes", "part-of", "associates".' },
+        weight: { type: 'number', description: '0..1 initial synaptic weight (default 0.6).' },
+      },
+      required: ['from', 'to'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'stats',
+    title: 'Memory health',
+    description: 'Return counts, strongest facts, activity, tags/regions, LLM fallback status and the dashboard URL.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'dream',
+    title: 'Consolidate memory',
+    description:
+      'Run consolidation: decay unused strength, prune weak stale neurons and synapses, and grow new associative synapses between similar facts.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'traverse',
+    title: 'Traverse the context graph',
+    description:
+      'Multi-hop walk from a fact, an entity (a name, product or acronym that facts mention) or a question. Returns the connected facts and entities with the relation on each edge, so you can answer questions that chain several facts.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        start: { type: 'string', description: 'Fact id (n_...), entity id (e_...), entity name, or a question.' },
+        depth: { type: 'number', description: 'Hops to follow, 0..4 (default 2).' },
+        limit: { type: 'number', description: 'Maximum nodes to return (default 40).' },
+        relations: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Only follow these relations, e.g. ["mentions", "associates", "shares-entity"].',
+        },
+      },
+      required: ['start'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
+  {
+    name: 'review',
+    title: 'Review held changes',
+    description:
+      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale or flagged facts); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['list', 'apply', 'discard'], description: 'Default list.' },
+        id: { type: 'string', description: 'Proposal id (p_...) for apply or discard.' },
+        keep: { type: 'string', description: 'For a contradiction: the fact id to keep.' },
+        status: { type: 'string', enum: ['pending', 'applied', 'discarded', 'all'], description: 'For list (default pending).' },
+        limit: { type: 'number', description: 'For list (default 50).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'feedback',
+    title: 'Rate a recalled fact',
+    description:
+      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated queues it as stale.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Fact id (n_...) from recall.' },
+        verdict: { type: 'string', enum: ['helpful', 'wrong', 'outdated'] },
+        note: { type: 'string', description: 'Optional: what was wrong, or the right answer.' },
+        query: { type: 'string', description: 'Optional: the question it was recalled for.' },
+      },
+      required: ['id', 'verdict'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, openWorldHint: false },
+  },
+  {
+    name: 'forget',
+    title: 'Forget a fact',
+    description: 'Permanently delete a neuron and its synapses.',
+    inputSchema: {
+      type: 'object',
+      properties: { id: { type: 'string', description: 'Neuron id (n_...).' } },
+      required: ['id'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+  },
+]
+
+async function callTool(name, args, brain) {
+  switch (name) {
+    case 'recall':
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore })
+    case 'remember':
+      return brain.remember(args)
+    case 'search':
+      return brain.search(args.query, { limit: args.limit, tags: args.tags })
+    case 'relate':
+      return brain.relate(args)
+    case 'stats':
+      return brain.stats()
+    case 'dream':
+      return brain.dream()
+    case 'forget':
+      return brain.forget(args.id)
+    case 'traverse':
+      return brain.traverse(args)
+    case 'review':
+      return brain.review(args)
+    case 'feedback':
+      return brain.feedback(args)
+    default:
+      throw new Error(`unknown tool: ${name}`)
+  }
+}
+
+/**
+ * The JSON-RPC handler shared by the stdio and HTTP transports. Returns the
+ * reply for a request, or null for a notification.
+ */
+export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS }) {
+  const ok = (id, result) => ({ jsonrpc: '2.0', id, result })
+  const fail = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
+
+  return async function handle(message) {
+    if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
+      return message?.id !== undefined ? fail(message.id, -32600, 'Invalid Request') : null
+    }
+    const { id, method, params } = message
+    const isRequest = id !== undefined && id !== null
+    if (!isRequest) return null // notifications need no reply
+
+    switch (method) {
+      case 'initialize': {
+        const requested = params?.protocolVersion
+        return ok(id, {
+          protocolVersion: SUPPORTED_VERSIONS.has(requested) ? requested : LATEST,
+          capabilities: { tools: { listChanged: false } },
+          serverInfo: { name: SERVER_INFO.name, version },
+          instructions,
+        })
+      }
+      case 'ping':
+      case 'logging/setLevel':
+        return ok(id, {})
+      case 'tools/list':
+        return ok(id, { tools: TOOLS })
+      case 'tools/call': {
+        const name = params?.name
+        try {
+          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain)))
+        } catch (error) {
+          console.error(`[synapse] tool ${name} failed: ${error?.message ?? error}`)
+          return ok(id, errorResult(error?.message ?? String(error)))
+        }
+      }
+      case 'resources/list':
+        return ok(id, { resources: [] })
+      case 'prompts/list':
+        return ok(id, { prompts: [] })
+      default:
+        // Includes the 2026 `server/discover` probe: an error makes an
+        // auto-negotiating client fall back to the 2025 handshake.
+        return fail(id, -32601, `Method not found: ${method}`)
+    }
+  }
+}
+
+export function startMcpServer({ brain, version = PKG_VERSION }) {
+  const send = (message) => process.stdout.write(`${JSON.stringify(message)}\n`)
+  const handle = createMcpHandler({ brain, version })
+
+  const interface_ = createInterface({ input: process.stdin, crlfDelay: Infinity })
+  interface_.on('line', (line) => {
+    const trimmed = line.trim()
+    if (!trimmed) return
+    let message
+    try {
+      message = JSON.parse(trimmed)
+    } catch {
+      send({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } })
+      return
+    }
+    handle(message)
+      .then((reply) => reply && send(reply))
+      .catch((error) => {
+        console.error(`[synapse] fatal handler error: ${error?.stack ?? error}`)
+        if (message?.id !== undefined) send({ jsonrpc: '2.0', id: message.id, error: { code: -32603, message: 'Internal error' } })
+      })
+  })
+  interface_.on('close', () => {
+    brain.close()
+    process.exit(0)
+  })
+
+  console.error(`[synapse] MCP server ready (${SERVER_INFO.name} v${version})`)
+  return interface_
+}

@@ -1,0 +1,640 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomBytes } from 'node:crypto'
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS meta (
+  key   TEXT PRIMARY KEY,
+  value TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS neurons (
+  id                  TEXT PRIMARY KEY,
+  question            TEXT NOT NULL,
+  normalized_question TEXT NOT NULL,
+  phrase_key          TEXT NOT NULL,
+  answer              TEXT NOT NULL,
+  tags                TEXT NOT NULL DEFAULT '[]',
+  aliases             TEXT NOT NULL DEFAULT '[]',
+  embedding           BLOB NOT NULL,
+  dim                 INTEGER NOT NULL,
+  strength            REAL NOT NULL DEFAULT 0.55,
+  importance          REAL NOT NULL DEFAULT 0.5,
+  confidence          REAL NOT NULL DEFAULT 0.6,
+  hits                INTEGER NOT NULL DEFAULT 0,
+  misses              INTEGER NOT NULL DEFAULT 0,
+  revisions           INTEGER NOT NULL DEFAULT 1,
+  source              TEXT NOT NULL DEFAULT 'agent',
+  created_at          INTEGER NOT NULL,
+  updated_at          INTEGER NOT NULL,
+  last_fired_at       INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_neurons_phrase ON neurons(phrase_key);
+CREATE INDEX IF NOT EXISTS idx_neurons_updated ON neurons(updated_at);
+
+CREATE TABLE IF NOT EXISTS synapses (
+  id             TEXT PRIMARY KEY,
+  from_id        TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
+  to_id          TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
+  relation       TEXT NOT NULL DEFAULT 'associates',
+  weight         REAL NOT NULL DEFAULT 0.5,
+  co_activations INTEGER NOT NULL DEFAULT 0,
+  created_at     INTEGER NOT NULL,
+  updated_at     INTEGER NOT NULL,
+  UNIQUE (from_id, to_id, relation)
+);
+
+CREATE INDEX IF NOT EXISTS idx_synapses_from ON synapses(from_id);
+CREATE INDEX IF NOT EXISTS idx_synapses_to ON synapses(to_id);
+
+CREATE TABLE IF NOT EXISTS episodes (
+  id         TEXT PRIMARY KEY,
+  query      TEXT NOT NULL,
+  matched_id TEXT REFERENCES neurons(id) ON DELETE SET NULL,
+  score      REAL,
+  source     TEXT NOT NULL,
+  latency_ms INTEGER NOT NULL,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_episodes_created ON episodes(created_at);
+
+-- Context graph: entities named in facts, and which facts mention them.
+CREATE TABLE IF NOT EXISTS entities (
+  id         TEXT PRIMARY KEY,
+  name       TEXT NOT NULL,
+  key        TEXT NOT NULL UNIQUE,
+  kind       TEXT NOT NULL DEFAULT 'name',
+  aliases    TEXT NOT NULL DEFAULT '[]',
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS mentions (
+  neuron_id TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
+  entity_id TEXT NOT NULL REFERENCES entities(id) ON DELETE CASCADE,
+  PRIMARY KEY (neuron_id, entity_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_mentions_entity ON mentions(entity_id);
+
+-- Curation queue: changes held for review (apply / discard).
+CREATE TABLE IF NOT EXISTS proposals (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  neuron_id  TEXT,
+  subject    TEXT NOT NULL DEFAULT '',
+  reason     TEXT NOT NULL DEFAULT '',
+  payload    TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL,
+  decided_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status, created_at);
+
+-- Agent feedback on recalled facts.
+CREATE TABLE IF NOT EXISTS feedback (
+  id         TEXT PRIMARY KEY,
+  neuron_id  TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
+  verdict    TEXT NOT NULL,
+  note       TEXT NOT NULL DEFAULT '',
+  query      TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_feedback_neuron ON feedback(neuron_id);
+
+-- Semantic embeddings from the configured model (optional).
+CREATE TABLE IF NOT EXISTS vectors (
+  neuron_id  TEXT PRIMARY KEY REFERENCES neurons(id) ON DELETE CASCADE,
+  model      TEXT NOT NULL,
+  text_hash  TEXT NOT NULL,
+  dim        INTEGER NOT NULL,
+  vec        BLOB NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+`
+
+const json = (value, fallback) => {
+  try {
+    return JSON.parse(value)
+  } catch {
+    return fallback
+  }
+}
+
+const mapEntity = (row) =>
+  row && {
+    id: row.id,
+    name: row.name,
+    key: row.key,
+    kind: row.kind,
+    aliases: json(row.aliases, []),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+
+const mapProposal = (row) =>
+  row && {
+    id: row.id,
+    kind: row.kind,
+    status: row.status,
+    neuronId: row.neuron_id,
+    subject: row.subject,
+    reason: row.reason,
+    payload: json(row.payload, {}),
+    createdAt: row.created_at,
+    decidedAt: row.decided_at,
+  }
+
+export function newId(prefix) {
+  return `${prefix}_${randomBytes(6).toString('hex')}`
+}
+
+function parseTags(raw) {
+  try {
+    const parsed = JSON.parse(raw)
+    return Array.isArray(parsed) ? parsed.filter((tag) => typeof tag === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function mapNeuron(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    question: row.question,
+    normalizedQuestion: row.normalized_question,
+    phraseKey: row.phrase_key,
+    answer: row.answer,
+    tags: parseTags(row.tags),
+    aliases: parseTags(row.aliases),
+    embedding: row.embedding,
+    dim: row.dim,
+    strength: row.strength,
+    importance: row.importance,
+    confidence: row.confidence,
+    hits: row.hits,
+    misses: row.misses,
+    revisions: row.revisions,
+    source: row.source,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+    lastFiredAt: row.last_fired_at,
+  }
+}
+
+function mapSynapse(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    fromId: row.from_id,
+    toId: row.to_id,
+    relation: row.relation,
+    weight: row.weight,
+    coActivations: row.co_activations,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
+function mapEpisode(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    query: row.query,
+    matchedId: row.matched_id,
+    score: row.score,
+    source: row.source,
+    latencyMs: row.latency_ms,
+    createdAt: row.created_at,
+  }
+}
+
+export class Store {
+  constructor(path) {
+    this.path = path
+    this.db = new DatabaseSync(path)
+    this.db.exec('PRAGMA journal_mode = WAL;')
+    this.db.exec('PRAGMA synchronous = NORMAL;')
+    this.db.exec('PRAGMA foreign_keys = ON;')
+    this.db.exec('PRAGMA busy_timeout = 5000;')
+    this.db.exec(SCHEMA)
+    this.statements = {
+      insertNeuron: this.db.prepare(`
+        INSERT INTO neurons (
+          id, question, normalized_question, phrase_key, answer, tags, aliases, embedding, dim,
+          strength, importance, confidence, hits, misses, revisions, source,
+          created_at, updated_at, last_fired_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `),
+      getNeuron: this.db.prepare('SELECT * FROM neurons WHERE id = ?'),
+      // Everything but the hashed-vector blob, which is rebuilt from the question.
+      allNeurons: this.db.prepare(`
+        SELECT id, question, normalized_question, phrase_key, answer, tags, aliases, dim,
+          strength, importance, confidence, hits, misses, revisions, source,
+          created_at, updated_at, last_fired_at
+        FROM neurons
+      `),
+      countNeurons: this.db.prepare('SELECT COUNT(*) AS n FROM neurons'),
+      deleteNeuron: this.db.prepare('DELETE FROM neurons WHERE id = ?'),
+      allSynapses: this.db.prepare('SELECT * FROM synapses'),
+      synapsesOf: this.db.prepare('SELECT * FROM synapses WHERE from_id = ? OR to_id = ?'),
+      getSynapse: this.db.prepare(
+        'SELECT * FROM synapses WHERE from_id = ? AND to_id = ? AND relation = ?',
+      ),
+      insertSynapse: this.db.prepare(`
+        INSERT INTO synapses (
+          id, from_id, to_id, relation, weight, co_activations, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      `),
+      addEpisode: this.db.prepare(`
+        INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `),
+      recentEpisodes: this.db.prepare(
+        'SELECT * FROM episodes ORDER BY created_at DESC LIMIT ?',
+      ),
+      metaGet: this.db.prepare('SELECT value FROM meta WHERE key = ?'),
+      metaSet: this.db.prepare(
+        'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
+      ),
+      topNeurons: this.db.prepare(
+        'SELECT * FROM neurons ORDER BY hits DESC, strength DESC LIMIT ?',
+      ),
+      countSynapses: this.db.prepare('SELECT COUNT(*) AS n FROM synapses'),
+      countEpisodes: this.db.prepare('SELECT COUNT(*) AS n FROM episodes'),
+      avgStrength: this.db.prepare('SELECT AVG(strength) AS v FROM neurons'),
+      covered: this.db.prepare('SELECT COUNT(*) AS n FROM neurons WHERE hits > 0'),
+      // updateNeuron is called on every neuron during dream() — prepare once,
+      // not on every call, to avoid thousands of redundant sqlite3_prepare calls.
+      updateNeuron: this.db.prepare(`
+        UPDATE neurons SET
+          question = ?, normalized_question = ?, phrase_key = ?, answer = ?,
+          tags = ?, aliases = ?, embedding = ?, dim = ?,
+          strength = ?, importance = ?, confidence = ?,
+          hits = ?, misses = ?, revisions = ?, source = ?,
+          updated_at = ?, last_fired_at = ?
+        WHERE id = ?
+      `),
+      touchSynapse: this.db.prepare(
+        'UPDATE synapses SET weight = ?, co_activations = ?, updated_at = ? WHERE id = ?',
+      ),
+      deleteSynapse: this.db.prepare('DELETE FROM synapses WHERE id = ?'),
+    }
+  }
+
+  /**
+   * Run `fn` inside a BEGIN IMMEDIATE … COMMIT block, rolling back on error.
+   * node:sqlite's DatabaseSync has no .transaction() helper (that is a
+   * better-sqlite3 feature), so we manage the boundary manually.
+   */
+  transaction(fn) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = fn()
+      this.db.exec('COMMIT')
+      return result
+    } catch (error) {
+      try { this.db.exec('ROLLBACK') } catch { /* already rolled back */ }
+      throw error
+    }
+  }
+
+  insertNeuron(neuron) {
+    this.statements.insertNeuron.run(
+      neuron.id,
+      neuron.question,
+      neuron.normalizedQuestion,
+      neuron.phraseKey,
+      neuron.answer,
+      JSON.stringify(neuron.tags ?? []),
+      JSON.stringify(neuron.aliases ?? []),
+      neuron.embedding,
+      neuron.dim,
+      neuron.strength,
+      neuron.importance,
+      neuron.confidence,
+      neuron.hits ?? 0,
+      neuron.misses ?? 0,
+      neuron.revisions ?? 1,
+      neuron.source,
+      neuron.createdAt,
+      neuron.updatedAt,
+      neuron.lastFiredAt ?? null,
+    )
+    return neuron
+  }
+
+  getNeuron(id) {
+    return mapNeuron(this.statements.getNeuron.get(id))
+  }
+
+  allNeurons() {
+    return this.statements.allNeurons.all().map(mapNeuron)
+  }
+
+  countNeurons() {
+    return this.statements.countNeurons.get().n
+  }
+
+  deleteNeuron(id) {
+    return this.statements.deleteNeuron.run(id).changes
+  }
+
+  updateNeuron(id, patch) {
+    const current = this.getNeuron(id)
+    if (!current) return null
+    const next = { ...current, ...patch, updatedAt: patch.updatedAt ?? Date.now() }
+    this.statements.updateNeuron.run(
+      next.question,
+      next.normalizedQuestion,
+      next.phraseKey,
+      next.answer,
+      JSON.stringify(next.tags ?? []),
+      JSON.stringify(next.aliases ?? []),
+      next.embedding,
+      next.dim,
+      next.strength,
+      next.importance,
+      next.confidence,
+      next.hits,
+      next.misses,
+      next.revisions,
+      next.source,
+      next.updatedAt,
+      next.lastFiredAt ?? null,
+      id,
+    )
+    return this.getNeuron(id)
+  }
+
+  allSynapses() {
+    return this.statements.allSynapses.all().map(mapSynapse)
+  }
+
+  synapsesOf(id) {
+    return this.statements.synapsesOf.all(id, id).map(mapSynapse)
+  }
+
+  getSynapse(fromId, toId, relation) {
+    return mapSynapse(this.statements.getSynapse.get(fromId, toId, relation))
+  }
+
+  insertSynapse(synapse) {
+    this.statements.insertSynapse.run(
+      synapse.id,
+      synapse.fromId,
+      synapse.toId,
+      synapse.relation,
+      synapse.weight,
+      synapse.coActivations ?? 0,
+      synapse.createdAt,
+      synapse.updatedAt,
+    )
+    return synapse
+  }
+
+  touchSynapse(id, weight, coActivations, updatedAt) {
+    this.statements.touchSynapse.run(weight, coActivations, updatedAt, id)
+  }
+
+  deleteSynapse(id) {
+    return this.statements.deleteSynapse.run(id).changes
+  }
+
+  addEpisode(episode) {
+    this.statements.addEpisode.run(
+      episode.id,
+      episode.query,
+      episode.matchedId ?? null,
+      episode.score ?? null,
+      episode.source,
+      episode.latencyMs,
+      episode.createdAt,
+    )
+    return episode
+  }
+
+  recentEpisodes(limit = 20) {
+    return this.statements.recentEpisodes.all(Math.max(1, Math.min(200, limit))).map(mapEpisode)
+  }
+
+  countSynapses() {
+    return this.statements.countSynapses.get().n
+  }
+
+  countEpisodes() {
+    return this.statements.countEpisodes.get().n
+  }
+
+  averageStrength() {
+    return this.statements.avgStrength.get().v ?? 0
+  }
+
+  coveredNeurons() {
+    return this.statements.covered.get().n
+  }
+
+  topNeurons(limit = 10) {
+    return this.statements.topNeurons.all(Math.max(1, Math.min(100, limit))).map(mapNeuron)
+  }
+
+  // ------------------------------------------------------------- entities
+
+  _q(sql) {
+    this._prepared ??= new Map()
+    if (!this._prepared.has(sql)) this._prepared.set(sql, this.db.prepare(sql))
+    return this._prepared.get(sql)
+  }
+
+  getEntityByKey(key) {
+    return mapEntity(this._q('SELECT * FROM entities WHERE key = ?').get(key))
+  }
+
+  getEntity(id) {
+    return mapEntity(this._q('SELECT * FROM entities WHERE id = ?').get(id))
+  }
+
+  insertEntity(entity) {
+    this._q(
+      'INSERT INTO entities (id, name, key, kind, aliases, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    ).run(entity.id, entity.name, entity.key, entity.kind, JSON.stringify(entity.aliases ?? []), entity.createdAt, entity.updatedAt)
+    return entity
+  }
+
+  updateEntity(id, patch) {
+    const current = this.getEntity(id)
+    if (!current) return null
+    const next = { ...current, ...patch }
+    this._q('UPDATE entities SET name = ?, kind = ?, aliases = ?, updated_at = ? WHERE id = ?').run(
+      next.name,
+      next.kind,
+      JSON.stringify(next.aliases ?? []),
+      next.updatedAt ?? Date.now(),
+      id,
+    )
+    return this.getEntity(id)
+  }
+
+  deleteEntity(id) {
+    return this._q('DELETE FROM entities WHERE id = ?').run(id).changes
+  }
+
+  allEntities() {
+    return this._q('SELECT * FROM entities').all().map(mapEntity)
+  }
+
+  addMention(neuronId, entityId) {
+    this._q('INSERT OR IGNORE INTO mentions (neuron_id, entity_id) VALUES (?, ?)').run(neuronId, entityId)
+  }
+
+  /** Entity ids a fact mentions. */
+  mentionsOf(neuronId) {
+    return this._q('SELECT entity_id FROM mentions WHERE neuron_id = ?').all(neuronId).map((row) => row.entity_id)
+  }
+
+  clearMentions(neuronId) {
+    this._q('DELETE FROM mentions WHERE neuron_id = ?').run(neuronId)
+  }
+
+  allMentions() {
+    return this._q('SELECT neuron_id AS neuronId, entity_id AS entityId FROM mentions').all()
+  }
+
+  /** Move every mention of `dropId` onto `keepId`, then delete `dropId`. */
+  mergeEntity(keepId, dropId) {
+    this._q('INSERT OR IGNORE INTO mentions (neuron_id, entity_id) SELECT neuron_id, ? FROM mentions WHERE entity_id = ?').run(keepId, dropId)
+    this.deleteEntity(dropId)
+  }
+
+  deleteOrphanEntities() {
+    return this._q('DELETE FROM entities WHERE id NOT IN (SELECT DISTINCT entity_id FROM mentions)').run().changes
+  }
+
+  countEntities() {
+    return this._q('SELECT COUNT(*) AS n FROM entities').get().n
+  }
+
+  // ------------------------------------------------------------ proposals
+
+  insertProposal(proposal) {
+    this._q(
+      'INSERT INTO proposals (id, kind, status, neuron_id, subject, reason, payload, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(
+      proposal.id,
+      proposal.kind,
+      proposal.status ?? 'pending',
+      proposal.neuronId ?? null,
+      proposal.subject ?? '',
+      proposal.reason ?? '',
+      JSON.stringify(proposal.payload ?? {}),
+      proposal.createdAt,
+    )
+    return this.getProposal(proposal.id)
+  }
+
+  getProposal(id) {
+    return mapProposal(this._q('SELECT * FROM proposals WHERE id = ?').get(id))
+  }
+
+  listProposals(status = 'pending', limit = 50) {
+    const capped = Math.max(1, Math.min(500, Number(limit) || 50))
+    const rows = status === 'all'
+      ? this._q('SELECT * FROM proposals ORDER BY created_at DESC LIMIT ?').all(capped)
+      : this._q('SELECT * FROM proposals WHERE status = ? ORDER BY created_at DESC LIMIT ?').all(status, capped)
+    return rows.map(mapProposal)
+  }
+
+  pendingProposalFor(kind, neuronId) {
+    return mapProposal(
+      this._q("SELECT * FROM proposals WHERE status = 'pending' AND kind = ? AND neuron_id = ? LIMIT 1").get(kind, neuronId),
+    )
+  }
+
+  decideProposal(id, status, decidedAt = Date.now()) {
+    this._q('UPDATE proposals SET status = ?, decided_at = ? WHERE id = ?').run(status, decidedAt, id)
+    return this.getProposal(id)
+  }
+
+  countProposals(status = 'pending') {
+    return this._q('SELECT COUNT(*) AS n FROM proposals WHERE status = ?').get(status).n
+  }
+
+  // ------------------------------------------------------------- feedback
+
+  addFeedback(entry) {
+    this._q('INSERT INTO feedback (id, neuron_id, verdict, note, query, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      entry.id,
+      entry.neuronId,
+      entry.verdict,
+      entry.note ?? '',
+      entry.query ?? '',
+      entry.createdAt,
+    )
+  }
+
+  /** Map of neuronId -> { helpful, wrong, outdated }. */
+  feedbackCounts() {
+    const counts = new Map()
+    for (const row of this._q('SELECT neuron_id, verdict, COUNT(*) AS n FROM feedback GROUP BY neuron_id, verdict').all()) {
+      const entry = counts.get(row.neuron_id) ?? { helpful: 0, wrong: 0, outdated: 0 }
+      entry[row.verdict] = row.n
+      counts.set(row.neuron_id, entry)
+    }
+    return counts
+  }
+
+  /** Stored vectors for one model: Map neuronId -> { hash, vec: Float32Array }. */
+  vectorsFor(model) {
+    const out = new Map()
+    for (const row of this._q('SELECT neuron_id, text_hash, vec FROM vectors WHERE model = ?').all(model)) {
+      const bytes = row.vec
+      const vec = new Float32Array(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength))
+      out.set(row.neuron_id, { hash: row.text_hash, vec })
+    }
+    return out
+  }
+
+  putVector(neuronId, model, hash, vec, now = Date.now()) {
+    this._q(
+      `INSERT INTO vectors (neuron_id, model, text_hash, dim, vec, updated_at) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(neuron_id) DO UPDATE SET model = excluded.model, text_hash = excluded.text_hash,
+         dim = excluded.dim, vec = excluded.vec, updated_at = excluded.updated_at`,
+    ).run(neuronId, model, hash, vec.length, new Uint8Array(vec.buffer, vec.byteOffset, vec.byteLength), now)
+  }
+
+  countVectors(model) {
+    return this._q('SELECT COUNT(*) AS n FROM vectors WHERE model = ?').get(model).n
+  }
+
+  /** How often each fact answered a recall since `since` (ms): [{ id, n }]. */
+  recentMatchCounts(since) {
+    return this._q(
+      'SELECT matched_id AS id, COUNT(*) AS n FROM episodes WHERE matched_id IS NOT NULL AND created_at >= ? GROUP BY matched_id',
+    ).all(since)
+  }
+
+  dataVersion() {
+    return this.db.prepare('PRAGMA data_version').get().data_version
+  }
+
+  metaGet(key, fallback = null) {
+    const row = this.statements.metaGet.get(key)
+    return row ? row.value : fallback
+  }
+
+  metaSet(key, value) {
+    this.statements.metaSet.run(key, String(value))
+  }
+
+  close() {
+    try {
+      this.db.close()
+    } catch {
+      // already closed
+    }
+  }
+}

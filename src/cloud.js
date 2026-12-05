@@ -1,0 +1,376 @@
+/**
+ * Online mode: one server, many people, each with a private memory.
+ *
+ * - An account is a name plus a secret token. Only a hash of the token is
+ *   stored, so a leaked database does not leak access.
+ * - Each account has its own SQLite file under <dataDir>/users/<id>/, opened
+ *   when used and closed when idle. Accounts never share a database.
+ * - Agents connect to /mcp/<token> (or /mcp with "Authorization: Bearer
+ *   <token>") using MCP's Streamable HTTP transport with JSON replies.
+ * - People open their memory map at /m/<token>/. Server settings cannot be
+ *   changed from there.
+ * - Tokens in URLs never leave the page: Referrer-Policy is no-referrer, and
+ *   request logs redact them.
+ */
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createServer } from 'node:http'
+import { mkdirSync, rmSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
+import { extname, join, resolve, sep } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import { Brain } from './brain.js'
+import { Embedder } from './embedder.js'
+import { handleApi } from './http.js'
+import { createMcpHandler } from './mcp.js'
+
+export const CLOUD_DEFAULTS = {
+  host: '0.0.0.0',
+  port: 8787,
+  publicUrl: '',
+  maxOpenMemories: 200,
+  idleCloseMs: 10 * 60_000,
+  maxFactsPerMemory: 20_000,
+  signupsPerHourPerIp: 10,
+  requestsPerMinutePerMemory: 240,
+  maxBodyBytes: 1_000_000,
+}
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+}
+
+const SECURITY_HEADERS = {
+  'cache-control': 'no-store',
+  'referrer-policy': 'no-referrer',
+  'x-content-type-options': 'nosniff',
+  'x-frame-options': 'DENY',
+}
+
+const TOKEN_RE = /^syn_[A-Za-z0-9_-]{43}$/
+
+export const hashToken = (token) => createHash('sha256').update(token).digest('hex')
+export const newToken = () => `syn_${randomBytes(32).toString('base64url')}`
+const redact = (text) => String(text).replace(/syn_[A-Za-z0-9_-]{8,}/g, 'syn_…')
+
+function send(response, status, body, headers = {}) {
+  const isJson = typeof body !== 'string' && !Buffer.isBuffer(body)
+  const payload = isJson ? JSON.stringify(body) : body
+  response.writeHead(status, {
+    ...SECURITY_HEADERS,
+    'content-type': isJson ? 'application/json; charset=utf-8' : 'text/plain; charset=utf-8',
+    'content-length': Buffer.byteLength(payload),
+    ...headers,
+  })
+  response.end(payload)
+}
+
+async function readBody(request, limit) {
+  const chunks = []
+  let size = 0
+  for await (const chunk of request) {
+    size += chunk.length
+    if (size > limit) throw Object.assign(new Error('request body too large'), { status: 413 })
+    chunks.push(chunk)
+  }
+  const text = Buffer.concat(chunks).toString('utf8')
+  if (!text.trim()) return {}
+  try {
+    return JSON.parse(text)
+  } catch {
+    throw Object.assign(new Error('invalid JSON body'), { status: 400 })
+  }
+}
+
+/** Fixed-window counters, enough to stop a runaway agent or a signup flood. */
+class RateLimiter {
+  constructor(limit, windowMs) {
+    this.limit = limit
+    this.windowMs = windowMs
+    this.counts = new Map()
+  }
+
+  allow(key, now = Date.now()) {
+    const entry = this.counts.get(key)
+    if (!entry || now - entry.start >= this.windowMs) {
+      this.counts.set(key, { start: now, n: 1 })
+      if (this.counts.size > 50_000) this.counts.clear()
+      return true
+    }
+    entry.n += 1
+    return entry.n <= this.limit
+  }
+}
+
+/** Accounts: id, display name, token hash. */
+export class AccountStore {
+  constructor(path) {
+    this.db = new DatabaseSync(path)
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
+    this.db.exec(`CREATE TABLE IF NOT EXISTS accounts (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_at INTEGER NOT NULL,
+      last_seen_at INTEGER
+    )`)
+  }
+
+  create(name, now = Date.now()) {
+    const token = newToken()
+    const id = `u_${randomBytes(9).toString('base64url')}`
+    this.db.prepare('INSERT INTO accounts (id, name, token_hash, created_at) VALUES (?, ?, ?, ?)').run(id, name, hashToken(token), now)
+    return { id, name, token }
+  }
+
+  byToken(token) {
+    if (!TOKEN_RE.test(String(token ?? ''))) return null
+    const hash = hashToken(token)
+    const row = this.db.prepare('SELECT id, name, token_hash, created_at FROM accounts WHERE token_hash = ?').get(hash)
+    if (!row) return null
+    // The lookup is by hash already; compare anyway in constant time.
+    if (!timingSafeEqual(Buffer.from(row.token_hash), Buffer.from(hash))) return null
+    return { id: row.id, name: row.name, createdAt: row.created_at }
+  }
+
+  touch(id, now = Date.now()) {
+    this.db.prepare('UPDATE accounts SET last_seen_at = ? WHERE id = ?').run(now, id)
+  }
+
+  remove(id) {
+    this.db.prepare('DELETE FROM accounts WHERE id = ?').run(id)
+  }
+
+  count() {
+    return this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n
+  }
+
+  close() {
+    this.db.close()
+  }
+}
+
+/**
+ * The online server. `config` is a normal Synapse config (embedding and
+ * retrieval settings apply to everyone); `options` override CLOUD_DEFAULTS.
+ */
+export function createCloudServer({ config, options = {} }) {
+  const settings = { ...CLOUD_DEFAULTS, ...(config.cloud ?? {}), ...options }
+  const dataDir = config.paths.dataDir
+  mkdirSync(join(dataDir, 'users'), { recursive: true })
+  const accounts = new AccountStore(join(dataDir, 'accounts.db'))
+  const webDir = config.paths.webDir
+  const cloudDir = join(webDir, 'cloud')
+  const open = new Map() // account id -> { brain, mcp, lastUsed }
+  const signups = new RateLimiter(settings.signupsPerHourPerIp, 3_600_000)
+  const calls = new RateLimiter(settings.requestsPerMinutePerMemory, 60_000)
+  let publicUrl = settings.publicUrl
+  // One embedder for every memory: one connection to Ollama, one availability check.
+  const embedder = options.embedder ?? new Embedder(config.embedding)
+
+  function memoryFor(account) {
+    let entry = open.get(account.id)
+    if (!entry) {
+      if (open.size >= settings.maxOpenMemories) closeIdle(0, 1)
+      const dir = join(dataDir, 'users', account.id)
+      mkdirSync(dir, { recursive: true })
+      const tenantConfig = {
+        ...config,
+        llm: { ...config.llm, enabled: false },
+        limits: { ...(config.limits ?? {}), maxFacts: settings.maxFactsPerMemory },
+        paths: {
+          ...config.paths,
+          dataDir: dir,
+          dbPath: join(dir, 'synapse.db'),
+          runtimePath: join(dir, 'runtime.json'),
+        },
+        runtime: {},
+      }
+      const brain = new Brain({ config: tenantConfig, embedder })
+      // Hosted memories never show server file paths.
+      const stats = brain.stats.bind(brain)
+      brain.stats = () => {
+        const value = stats()
+        delete value.brain.dbPath
+        delete value.brain.dashboardUrl
+        return value
+      }
+      entry = { brain, config: tenantConfig, mcp: createMcpHandler({ brain }), lastUsed: Date.now() }
+      open.set(account.id, entry)
+    }
+    entry.lastUsed = Date.now()
+    return entry
+  }
+
+  /** Close memories idle for idleMs (live dashboards keep theirs open), at least `atLeast` if over the cap. */
+  function closeIdle(idleMs = settings.idleCloseMs, atLeast = 0) {
+    const now = Date.now()
+    const byAge = [...open.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed)
+    let closed = 0
+    for (const [id, entry] of byAge) {
+      const watched = entry.brain.events.listenerCount('event') > 0
+      if ((now - entry.lastUsed >= idleMs && !watched) || closed < atLeast) {
+        entry.brain.close()
+        open.delete(id)
+        closed += 1
+      }
+    }
+    return closed
+  }
+  const sweeper = setInterval(() => closeIdle(), 60_000)
+  sweeper.unref()
+
+  // Behind a proxy (most hosts), X-Forwarded-Proto says whether links are https.
+  const base = (request) => {
+    if (publicUrl) return publicUrl
+    const proto = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https' ? 'https' : 'http'
+    return `${proto}://${request.headers.host ?? `localhost:${settings.port}`}`
+  }
+  const linksFor = (request, token) => {
+    const root = base(request).replace(/\/+$/, '')
+    return { mcpUrl: `${root}/mcp/${token}`, mapUrl: `${root}/m/${token}/`, connectUrl: `${root}/m/${token}/connect` }
+  }
+
+  async function serveFile(response, dir, relative, transform, status = 200) {
+    const filePath = resolve(dir, `.${sep}${relative}`)
+    if (!filePath.startsWith(resolve(dir) + sep)) return send(response, 403, { error: 'forbidden' })
+    try {
+      let body = await readFile(filePath)
+      if (transform) body = Buffer.from(transform(body.toString('utf8')))
+      send(response, status, body, { 'content-type': MIME[extname(filePath)] ?? 'application/octet-stream' })
+    } catch {
+      send(response, 404, { error: 'not found' })
+    }
+  }
+
+  async function handleMcp(request, response, account) {
+    if (request.method === 'GET') return send(response, 405, { error: 'This server replies to POST only (no server-sent stream).' }, { allow: 'POST, DELETE' })
+    if (request.method === 'DELETE') return send(response, 200, { ok: true })
+    if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' }, { allow: 'POST, DELETE' })
+    if (!calls.allow(account.id)) return send(response, 429, { error: 'Too many requests for this memory; slow down.' }, { 'retry-after': '30' })
+    const message = await readBody(request, settings.maxBodyBytes)
+    const { mcp } = memoryFor(account)
+    const replies = []
+    for (const item of Array.isArray(message) ? message : [message]) {
+      const reply = await mcp(item)
+      if (reply) replies.push(reply)
+    }
+    accounts.touch(account.id)
+    if (replies.length === 0) {
+      response.writeHead(202, SECURITY_HEADERS)
+      return response.end()
+    }
+    return send(response, 200, Array.isArray(message) ? replies : replies[0])
+  }
+
+  async function handleMemoryPage(request, response, account, token, rest, url) {
+    if (rest === '') return send(response, 308, '', { location: `/m/${token}/` })
+    const { brain, config: tenantConfig } = memoryFor(account)
+    if (rest.startsWith('/api/')) {
+      if (!calls.allow(account.id)) return send(response, 429, { error: 'Too many requests; slow down.' })
+      if (rest === '/api/account' && request.method === 'GET') {
+        return send(response, 200, { name: account.name, createdAt: account.createdAt, ...linksFor(request, token), facts: brain.store.countNeurons() })
+      }
+      if (rest === '/api/account' && request.method === 'DELETE') {
+        entryClose(account.id)
+        accounts.remove(account.id)
+        rmSync(join(dataDir, 'users', account.id), { recursive: true, force: true })
+        return send(response, 200, { deleted: true })
+      }
+      if (request.method === 'POST') {
+        const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+        if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
+      }
+      if (await handleApi(request, response, { brain, config: tenantConfig, url, pathname: rest, online: true })) return
+      return send(response, 404, { error: 'not found' })
+    }
+    if (request.method !== 'GET') return send(response, 405, { error: 'method not allowed' })
+    if (rest === '/') return serveFile(response, webDir, 'index.html', (html) => html.replace('<body', '<body data-online="1"'))
+    if (rest === '/connect') return serveFile(response, cloudDir, 'connect.html')
+    if (rest === '/settings') return send(response, 308, '', { location: `/m/${token}/connect` })
+    return serveFile(response, webDir, rest.slice(1))
+  }
+
+  function entryClose(id) {
+    const entry = open.get(id)
+    if (!entry) return
+    entry.brain.close()
+    open.delete(id)
+  }
+
+  const server = createServer(async (request, response) => {
+    const url = new URL(request.url ?? '/', 'http://local')
+    const path = url.pathname
+    try {
+      if (path === '/health') return send(response, 200, { ok: true, memoriesOpen: open.size })
+
+      if (path === '/api/signup') {
+        if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' })
+        const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
+        if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
+        const ip = String(request.headers['x-forwarded-for'] ?? '').split(',')[0].trim() || request.socket.remoteAddress || '?'
+        if (!signups.allow(ip)) return send(response, 429, { error: 'Too many new memories from this address; try again in an hour.' })
+        const body = await readBody(request, 10_000)
+        const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
+        if (!name) return send(response, 400, { error: 'Give your memory a name.' })
+        const account = accounts.create(name)
+        return send(response, 201, { name: account.name, token: account.token, ...linksFor(request, account.token) })
+      }
+
+      // MCP: /mcp/<token>, or /mcp with a bearer token.
+      if (path === '/mcp' || path.startsWith('/mcp/')) {
+        const fromPath = path.startsWith('/mcp/') ? decodeURIComponent(path.slice(5)) : ''
+        const bearer = String(request.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/i)?.[1] ?? ''
+        const account = accounts.byToken(fromPath || bearer)
+        if (!account) {
+          return send(response, 401, { error: 'Unknown or missing memory token.' }, { 'www-authenticate': 'Bearer realm="synapse"' })
+        }
+        return await handleMcp(request, response, account)
+      }
+
+      // A person's memory map and connect page: /m/<token>/...
+      const memoryMatch = path.match(/^\/m\/([^/]+)(\/.*)?$/)
+      if (memoryMatch) {
+        const token = decodeURIComponent(memoryMatch[1])
+        const account = accounts.byToken(token)
+        if (!account) return serveFile(response, cloudDir, 'missing.html', null, 404)
+        return await handleMemoryPage(request, response, account, token, memoryMatch[2] ?? '', url)
+      }
+
+      if (request.method !== 'GET') return send(response, 404, { error: 'not found' })
+      if (path === '/') return serveFile(response, cloudDir, 'index.html')
+      if (path === '/style.css') return serveFile(response, webDir, 'style.css')
+      if (path.startsWith('/cloud/')) return serveFile(response, cloudDir, path.slice('/cloud/'.length))
+      return send(response, 404, { error: 'not found' })
+    } catch (error) {
+      const status = Number(error?.status) || 500
+      if (status >= 500) console.error(`[synapse] ${request.method} ${redact(path)} failed: ${redact(error?.stack ?? error)}`)
+      if (!response.headersSent) send(response, status, { error: status >= 500 ? 'internal error' : error.message })
+    }
+  })
+
+  return {
+    server,
+    accounts,
+    open,
+    closeIdle,
+    async listen(port = settings.port, host = settings.host) {
+      await new Promise((resolvePromise, reject) => {
+        server.once('error', reject)
+        server.listen(port, host, resolvePromise)
+      })
+      const address = server.address()
+      return { port: address.port, url: settings.publicUrl || `http://${host === '0.0.0.0' ? 'localhost' : host}:${address.port}` }
+    },
+    async close() {
+      clearInterval(sweeper)
+      server.closeAllConnections?.()
+      await new Promise((resolvePromise) => server.close(resolvePromise))
+      for (const id of [...open.keys()]) entryClose(id)
+      accounts.close()
+    },
+  }
+}

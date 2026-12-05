@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Synapse · a memory your AI shares across apps</title>
+    <meta name="description" content="One private memory for Claude, Cursor and any MCP app. See everything it knows, fix what's wrong, and it says “not sure” instead of making things up." />
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/cloud/cloud.css" />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='11' fill='%235eead4'/%3E%3Ccircle cx='12' cy='16' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='54' cy='18' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='50' cy='52' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='14' cy='48' r='4' fill='%23a78bfa'/%3E%3C/svg%3E" />
+  </head>
+  <body class="cloud">
+    <div class="ambient" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+      <div class="grid"></div>
+    </div>
+
+    <div class="cloud-wrap">
+      <header class="cloud-top">
+        <a class="cloud-brand" href="/">
+          <svg viewBox="0 0 64 64" aria-hidden="true"><g stroke="currentColor" stroke-width="1.6" opacity=".6"><path d="M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48"/></g><g fill="currentColor"><circle cx="12" cy="16" r="3"/><circle cx="54" cy="18" r="3"/><circle cx="50" cy="52" r="3"/><circle cx="14" cy="48" r="3"/><circle cx="32" cy="32" r="9.5"/></g></svg>
+          Synapse
+        </a>
+        <nav>
+          <a href="#how">How it works</a>
+        </nav>
+      </header>
+
+      <main>
+        <section class="hero">
+          <div>
+            <h1>Your AI forgets you every chat. <em>Give it a memory you can see.</em></h1>
+            <p class="lede">One private memory for Claude, Cursor and any app that speaks MCP. It remembers what you teach it, shows you everything it knows, and says “not sure” instead of making things up.</p>
+          </div>
+
+          <div class="card" id="start">
+            <form id="signup" autocomplete="off">
+              <h2>Create your memory</h2>
+              <p class="hint-text">Free, no email. You get a private link to paste into your AI apps.</p>
+              <div class="field">
+                <label class="sr-only" for="name">Name your memory</label>
+                <input id="name" name="name" maxlength="60" placeholder="e.g. Ana’s work memory" required />
+                <button class="cta" type="submit" id="create">Create</button>
+              </div>
+              <p class="msg" id="msg" role="status"></p>
+            </form>
+            <div id="created" hidden></div>
+          </div>
+        </section>
+
+        <section class="points" id="how" aria-label="How it works">
+          <div class="card">
+            <h3>Works across your apps</h3>
+            <p>Teach it once in Claude, use it in Cursor tomorrow. Same memory, on any device.</p>
+          </div>
+          <div class="card">
+            <h3>You can see it think</h3>
+            <p>A live map shows every fact and lights up the ones each answer used. Wrong or outdated? Fix or delete it.</p>
+          </div>
+          <div class="card">
+            <h3>It doesn’t make things up</h3>
+            <p>It answers only when one fact clearly wins. Otherwise it tells your AI it isn’t sure, so your AI asks you instead of guessing.</p>
+          </div>
+        </section>
+
+        <p class="foot">Open source. Prefer to keep everything on your own computer? Run <code>npx synapse-brain init</code> instead.</p>
+      </main>
+    </div>
+
+    <script type="module" src="/cloud/landing.js"></script>
+  </body>
+</html>

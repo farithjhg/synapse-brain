@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <meta name="robots" content="noindex" />
+    <title>Synapse · connect your apps</title>
+    <link rel="stylesheet" href="/style.css" />
+    <link rel="stylesheet" href="/cloud/cloud.css" />
+  </head>
+  <body class="cloud">
+    <div class="ambient" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+      <div class="grid"></div>
+    </div>
+    <div class="cloud-wrap">
+      <header class="cloud-top">
+        <a class="cloud-brand" href="./">
+          <svg viewBox="0 0 64 64" aria-hidden="true"><g stroke="currentColor" stroke-width="1.6" opacity=".6"><path d="M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48"/></g><g fill="currentColor"><circle cx="12" cy="16" r="3"/><circle cx="54" cy="18" r="3"/><circle cx="50" cy="52" r="3"/><circle cx="14" cy="48" r="3"/><circle cx="32" cy="32" r="9.5"/></g></svg>
+          Synapse
+        </a>
+        <nav><a href="./">Memory map</a></nav>
+      </header>
+      <main>
+        <div class="card" id="connect"><p class="hint-text">Loading…</p></div>
+        <section class="card danger-zone" aria-labelledby="danger-h">
+          <h2 id="danger-h">Delete this memory</h2>
+          <p>Deletes every fact and this link, for good. It can’t be undone.</p>
+          <button class="cta danger" type="button" id="delete">Delete memory</button>
+          <p class="msg" id="delete-msg" role="status"></p>
+        </section>
+      </main>
+    </div>
+    <script type="module">
+      import { renderConnect } from '/cloud/connect-steps.js'
+      const box = document.getElementById('connect')
+      try {
+        const response = await fetch('api/account', { headers: { accept: 'application/json' } })
+        if (!response.ok) throw new Error(`Could not load this memory (${response.status}).`)
+        const account = await response.json()
+        renderConnect(box, account)
+        const facts = document.createElement('p')
+        facts.className = 'hint-text'
+        facts.textContent = `It holds ${account.facts} ${account.facts === 1 ? 'fact' : 'facts'} so far.`
+        box.prepend(facts)
+      } catch (error) {
+        box.textContent = error.message
+      }
+      const msg = document.getElementById('delete-msg')
+      document.getElementById('delete').addEventListener('click', async () => {
+        if (!confirm('Delete this memory and everything in it? This cannot be undone.')) return
+        const response = await fetch('api/account', { method: 'DELETE' })
+        if (response.ok) location.replace('/')
+        else msg.textContent = 'Could not delete it. Try again.'
+      })
+    </script>
+  </body>
+</html>

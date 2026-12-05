@@ -1,0 +1,21 @@
+{
+  "embedding": {
+    "provider": "auto",
+    "model": "embeddinggemma",
+    "url": "http://127.0.0.1:11434"
+  },
+  "retrieval": {
+    "marginThreshold": 0.022,
+    "semanticFloor": 0.5,
+    "topK": 5
+  },
+  "llm": {
+    "enabled": false,
+    "model": "claude-haiku-4-5",
+    "apiKeyEnv": "ANTHROPIC_API_KEY"
+  },
+  "http": {
+    "host": "127.0.0.1",
+    "port": 4319
+  }
+}

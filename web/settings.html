@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Synapse · config &amp; security</title>
+    <meta name="description" content="Configure Synapse: the LLM fallback key, embeddings, recall and curation, security and maintenance." />
+    <link rel="stylesheet" href="style.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='11' fill='%235eead4'/%3E%3Ccircle cx='12' cy='16' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='54' cy='18' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='50' cy='52' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='14' cy='48' r='4' fill='%23a78bfa'/%3E%3Cg stroke='%235eead4' stroke-width='2' opacity='.7'%3E%3Cpath d='M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48'/%3E%3C/g%3E%3C/svg%3E"
+    />
+  </head>
+  <body class="settings-page">
+    <div class="ambient" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+      <div class="grid"></div>
+    </div>
+
+    <div id="app">
+      <header class="topbar">
+        <a class="brand brand-link" href="./" title="Back to the memory map">
+          <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+            <g class="mark-links" stroke="currentColor" stroke-width="1.4" opacity="0.55">
+              <path d="M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48" />
+            </g>
+            <g fill="var(--teal)">
+              <circle cx="12" cy="16" r="2.6" />
+              <circle cx="54" cy="18" r="2.6" />
+              <circle cx="50" cy="52" r="2.6" />
+              <circle cx="14" cy="48" r="2.6" />
+            </g>
+            <circle class="mark-core" cx="32" cy="32" r="9.5" fill="var(--teal)" />
+          </svg>
+          <div class="brand-text">
+            <h1>Synapse</h1>
+            <p>config &amp; security</p>
+          </div>
+        </a>
+        <div class="top-actions">
+          <a class="btn ghost" href="./">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5 7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            Back to memory
+          </a>
+          <span class="live" id="live"><i></i>live</span>
+        </div>
+      </header>
+
+      <main class="settings">
+        <nav class="settings-nav" aria-label="Settings sections">
+          <a href="#llm">LLM fallback</a>
+          <a href="#embedding">Embeddings</a>
+          <a href="#recall">Recall &amp; curation</a>
+          <a href="#security">Security</a>
+          <a href="#maintenance">Storage &amp; maintenance</a>
+        </nav>
+
+        <div class="settings-body">
+          <section class="panel settings-section" id="llm" aria-labelledby="llm-h">
+            <div class="panel-head">
+              <h2 id="llm-h">LLM fallback</h2>
+              <span class="key-status" id="key-status">checking…</span>
+            </div>
+            <p class="key-text" id="key-text"></p>
+            <form id="key-form" class="teach key-form" autocomplete="off">
+              <label class="key-label" for="key-input">Your Anthropic API key</label>
+              <div class="teach-row">
+                <input id="key-input" type="password" placeholder="sk-ant-…" spellcheck="false" autocomplete="off" maxlength="400" aria-describedby="key-help" />
+                <button class="btn subtle" type="submit" id="key-save">Save</button>
+              </div>
+              <p class="key-help" id="key-help">Checked with Anthropic, then stored only on this computer in <code>credentials.json</code> in the data folder. It is never shown again here.</p>
+              <div class="key-actions">
+                <button class="btn ghost" type="button" id="key-test">Test key in use</button>
+                <button class="btn ghost" type="button" id="key-remove" hidden>Remove saved key</button>
+              </div>
+              <p class="key-msg" id="key-msg" role="status"></p>
+            </form>
+            <dl class="facts-list" id="llm-facts"></dl>
+          </section>
+
+          <section class="panel settings-section" id="embedding" aria-labelledby="emb-h">
+            <div class="panel-head">
+              <h2 id="emb-h">Embeddings</h2>
+              <span class="key-status" id="emb-status">checking…</span>
+            </div>
+            <p class="key-text" id="emb-text"></p>
+            <dl class="facts-list" id="emb-facts"></dl>
+            <div class="key-actions">
+              <button class="btn subtle" type="button" id="emb-test">Test and embed missing facts</button>
+            </div>
+            <p class="key-msg" id="emb-msg" role="status"></p>
+          </section>
+
+          <section class="panel settings-section" id="recall" aria-labelledby="recall-h">
+            <div class="panel-head">
+              <h2 id="recall-h">Recall &amp; curation</h2>
+              <span class="hint" id="recall-mode"></span>
+            </div>
+            <p class="key-text">How sure recall must be before it answers from memory, and what happens to changes that need a decision. Changes are saved to <code id="config-path">config.json</code> and apply at once, also to other Synapse processes using it.</p>
+            <form id="config-form" class="config-form" novalidate>
+              <h3 class="sub-h">When recall answers from memory</h3>
+              <div class="field-grid" id="retrieval-fields"></div>
+              <h3 class="sub-h">Curation policies</h3>
+              <div class="field-grid" id="curation-fields"></div>
+              <div class="key-actions form-actions">
+                <button class="btn subtle" type="submit" id="config-save" disabled>Save changes</button>
+                <button class="btn ghost" type="button" id="config-undo" disabled>Undo changes</button>
+                <button class="btn ghost" type="button" id="config-reset">Restore defaults</button>
+              </div>
+              <p class="key-msg" id="config-msg" role="status"></p>
+            </form>
+          </section>
+
+          <section class="panel settings-section" id="security" aria-labelledby="sec-h">
+            <div class="panel-head">
+              <h2 id="sec-h">Security</h2>
+              <span class="hint" id="sec-listen"></span>
+            </div>
+            <ul class="check-list" id="sec-list"></ul>
+            <p class="key-msg warn-note">Any program running on this computer can still call the API. Don't run Synapse on a shared machine with memory you would not want other local users to read.</p>
+          </section>
+
+          <section class="panel settings-section" id="maintenance" aria-labelledby="mnt-h">
+            <div class="panel-head">
+              <h2 id="mnt-h">Storage &amp; maintenance</h2>
+              <span class="hint" id="mnt-size"></span>
+            </div>
+            <dl class="facts-list" id="storage-facts"></dl>
+            <div class="maint-row">
+              <div>
+                <h3 class="sub-h">Consolidate</h3>
+                <p class="key-text">Decays unused facts and links, prunes weak ones, grows new associations, merges duplicate entities and flags contradictions or stale facts for review. Agents can also run it with the <code>dream</code> tool.</p>
+                <p class="key-text" id="dream-last"></p>
+              </div>
+              <button class="btn subtle" type="button" id="dream-btn">Consolidate now</button>
+            </div>
+            <p class="key-msg" id="dream-msg" role="status"></p>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <script type="module" src="settings.js"></script>
+  </body>
+</html>

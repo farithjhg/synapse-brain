@@ -1,0 +1,276 @@
+#!/usr/bin/env node
+import { parseArgs } from 'node:util'
+import { mkdirSync, readFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { loadConfig } from './config.js'
+import { Brain } from './brain.js'
+import { startHttpServer } from './http.js'
+import { startMcpServer } from './mcp.js'
+import { formatInit, runInit } from './init.js'
+import { loadDemo } from './demo.js'
+import { synapseHome } from './config.js'
+
+const { version: PKG_VERSION } = JSON.parse(
+  readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
+)
+
+const HELP = `Synapse — local memory for AI agents that says "not sure" instead of guessing.
+
+Usage:
+  synapse init                  Add Synapse to Claude Code, Claude Desktop, Cursor, Windsurf
+      --client <id>             only this app (repeatable): claude-code, claude-desktop, cursor, windsurf
+      --dry-run                 show what would change, write nothing
+      --all                     include apps that were not detected
+      --force                   replace an existing "synapse" entry that points elsewhere
+  synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
+  synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
+  synapse [mcp]                 Run the MCP stdio server + dashboard (default)
+  synapse serve                 Run only the dashboard/HTTP API
+  synapse recall <query>        Query the brain from the shell
+  synapse remember <q> <a>      Teach a fact from the shell
+  synapse search <query>        Search stored facts
+  synapse stats                 Print memory health
+  synapse dream                 Consolidate (decay, prune, link)
+  synapse seed                  Store a few facts about Synapse itself
+
+Environment:
+  SYNAPSE_HOME    folder for config.json and data/ (default: ~/.synapse)
+  BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
+  BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
+  PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)
+`
+
+function print(value) {
+  process.stdout.write(`${JSON.stringify(value, null, 2)}\n`)
+}
+
+async function main() {
+  const { positionals, values: flags } = parseArgs({
+    allowPositionals: true,
+    options: {
+      help: { type: 'boolean', short: 'h' },
+      version: { type: 'boolean', short: 'v' },
+      client: { type: 'string', multiple: true },
+      'dry-run': { type: 'boolean' },
+      all: { type: 'boolean' },
+      force: { type: 'boolean' },
+      'no-open': { type: 'boolean' },
+    },
+  })
+  const command = positionals[0] ?? 'mcp'
+
+  if (command === 'help' || flags.help) {
+    process.stdout.write(HELP)
+    return
+  }
+  if (command === 'version' || flags.version) {
+    print({ name: 'synapse-brain', version: PKG_VERSION })
+    return
+  }
+  if (command === 'init') {
+    const dryRun = Boolean(flags['dry-run'])
+    const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force) })
+    process.stdout.write(formatInit(outcome, { dryRun }))
+    if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
+    return
+  }
+  if (command === 'cloud') {
+    await runCloud()
+    return
+  }
+  if (command === 'demo') {
+    await runDemo({ open: !flags['no-open'] })
+    return
+  }
+
+  const config = loadConfig()
+  const brain = new Brain({ config })
+  let http = null
+
+  const shutdown = () => {
+    try {
+      http?.server?.close()
+    } catch {
+      // ignore
+    }
+    brain.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+
+  switch (command) {
+    case 'mcp': {
+      startMcpServer({ brain })
+      startHttpServer({ brain, config }).catch((error) => {
+        console.error(`[synapse] dashboard failed to start: ${error?.message ?? error}`)
+      })
+      return
+    }
+    case 'serve': {
+      http = await startHttpServer({ brain, config })
+      if (!http) {
+        console.error('[synapse] could not bind the dashboard port; is another instance running?')
+        brain.close()
+        process.exit(1)
+      }
+      process.stdout.write(`Synapse dashboard: ${http.url}\n`)
+      return
+    }
+    case 'recall': {
+      const query = positionals.slice(1).join(' ')
+      if (!query) throw new Error('recall needs a query')
+      print(await brain.recall(query))
+      brain.close()
+      return
+    }
+    case 'remember': {
+      const question = positionals[1]
+      const answer = positionals.slice(2).join(' ')
+      if (!question || !answer) throw new Error('remember needs a question and an answer')
+      print(brain.remember({ question, answer, source: 'cli' }))
+      brain.close()
+      return
+    }
+    case 'search': {
+      const query = positionals.slice(1).join(' ')
+      if (!query) throw new Error('search needs a query')
+      print(await brain.search(query, { limit: 20 }))
+      brain.close()
+      return
+    }
+    case 'stats': {
+      print(brain.stats())
+      brain.close()
+      return
+    }
+    case 'dream': {
+      print(brain.dream())
+      brain.close()
+      return
+    }
+    case 'seed': {
+      const facts = [
+        {
+          question: 'What is Synapse?',
+          answer:
+            'Synapse is a local, brain-like associative memory. It stores each knowledge fact as a neuron (a question and its answer) and joins related facts with weighted synapses. Similar questions are answered from memory; unknown questions are answered by an LLM and stored for next time.',
+          tags: ['synapse', 'meta'],
+          importance: 0.9,
+        },
+        {
+          question: 'Which tools does Synapse expose over MCP?',
+          answer:
+            'recall, remember, search, relate, stats, dream, forget, feedback, review and traverse, on the MCP server you register with `synapse init`.',
+          tags: ['synapse', 'mcp'],
+          importance: 0.8,
+        },
+        {
+          question: 'Where is Synapse knowledge stored?',
+          answer:
+            'In a SQLite database at <synapse>/data/synapse.db, with a WAL journal so the MCP process and the dashboard can share it safely.',
+          tags: ['synapse', 'storage'],
+          importance: 0.7,
+        },
+        {
+          question: 'How does Synapse recall a fact?',
+          answer:
+            'It combines a hashed bag-of-features cosine similarity with IDF-weighted lexical overlap, then spreads activation one hop across synapses. A match above the answer threshold is reinforced (Hebbian potentiation); otherwise the LLM fallback answers and the answer is learned.',
+          tags: ['synapse', 'retrieval'],
+          importance: 0.8,
+        },
+        {
+          question: 'How can Synapse be corrected?',
+          answer:
+            'Teach the corrected answer again with remember. A semantically identical question merges into the existing neuron, updates the answer and aliases, bumps the revision, and strengthens it.',
+          tags: ['synapse', 'learning'],
+          importance: 0.7,
+        },
+      ]
+      const results = facts.map((fact) => brain.remember({ ...fact, source: 'seed' }))
+      print({ seeded: results.length, ids: results.map((result) => result.id) })
+      brain.close()
+      return
+    }
+    default:
+      process.stderr.write(`Unknown command: ${command}\n\n${HELP}`)
+      process.exit(1)
+  }
+}
+
+async function runCloud() {
+  const { createCloudServer } = await import('./cloud.js')
+  const config = loadConfig({ llm: { enabled: false } })
+  if (!process.env.BRAIN_DATA_DIR) {
+    config.paths = { ...config.paths, dataDir: join(synapseHome(), 'cloud') }
+    mkdirSync(config.paths.dataDir, { recursive: true })
+  }
+  const cloud = createCloudServer({
+    config,
+    options: {
+      ...(process.env.PORT ? { port: Number(process.env.PORT) } : {}),
+      ...(process.env.HOST ? { host: process.env.HOST } : {}),
+      ...(process.env.SYNAPSE_PUBLIC_URL ? { publicUrl: process.env.SYNAPSE_PUBLIC_URL.replace(/\/+$/, '') } : {}),
+    },
+  })
+  const { url } = await cloud.listen()
+  process.stdout.write(`Synapse online service: ${url}\nData: ${config.paths.dataDir}\n`)
+  const stop = async () => {
+    await cloud.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+}
+
+async function runDemo({ open }) {
+  const dir = join(synapseHome(), 'demo')
+  const config = loadConfig({ llm: { enabled: false } })
+  config.paths = {
+    ...config.paths,
+    dataDir: dir,
+    dbPath: join(dir, 'synapse.db'),
+    runtimePath: join(dir, 'runtime.json'),
+    configPath: join(dir, 'config.json'),
+  }
+  config.configPath = config.paths.configPath
+  config.embedding = { ...config.embedding, provider: 'none' }
+  if (!process.env.BRAIN_HTTP_PORT) config.http.port = 4320
+  mkdirSync(dir, { recursive: true })
+  const brain = new Brain({ config })
+  if (brain.store.countNeurons() === 0) {
+    const loaded = await loadDemo(brain)
+    process.stdout.write(`Loaded ${loaded.facts} demo facts into ${dir}\n`)
+  }
+  const http = await startHttpServer({ brain, config })
+  if (!http) {
+    brain.close()
+    throw new Error(`could not open port ${config.http.port}; set BRAIN_HTTP_PORT to another port`)
+  }
+  process.stdout.write(`Demo memory map: ${http.url}\nTry asking it something in "Recall", or open Review. Ctrl+C to stop.\n`)
+  if (open) openInBrowser(http.url)
+  const stop = () => {
+    http.server.close()
+    brain.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+}
+
+function openInBrowser(url) {
+  const [bin, args] =
+    process.platform === 'darwin' ? ['open', [url]] : process.platform === 'win32' ? ['cmd', ['/c', 'start', '', url]] : ['xdg-open', [url]]
+  try {
+    spawn(bin, args, { stdio: 'ignore', detached: true }).unref()
+  } catch {
+    // no browser available: the URL is printed above
+  }
+}
+
+main().catch((error) => {
+  console.error(`[synapse] ${error?.stack ?? error}`)
+  process.exit(1)
+})

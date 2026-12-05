@@ -1,0 +1,46 @@
+{
+  "name": "synapse-brain",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local memory for AI agents that says \"not sure\" instead of guessing. One-line MCP setup, live memory map, no dependencies.",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "bin": {
+    "synapse": "./src/cli.js"
+  },
+  "files": [
+    "src/",
+    "web/",
+    "config.example.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "start": "node src/cli.js serve",
+    "mcp": "node src/cli.js mcp",
+    "demo": "node src/cli.js demo",
+    "test": "node --test test/"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "memory",
+    "agent-memory",
+    "claude-code",
+    "cursor",
+    "knowledge-graph",
+    "embeddings",
+    "ollama",
+    "local-first"
+  ],
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/farithjhg/synapse-brain.git"
+  },
+  "homepage": "https://github.com/farithjhg/synapse-brain#readme",
+  "bugs": {
+    "url": "https://github.com/farithjhg/synapse-brain/issues"
+  }
+}

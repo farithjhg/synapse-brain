@@ -1,0 +1,165 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import { createCloudServer } from '../src/cloud.js'
+import { tempDir, testConfig } from './helpers.js'
+
+async function withCloud(options, fn) {
+  const dir = tempDir()
+  const config = testConfig(dir)
+  const cloud = createCloudServer({ config, options: { host: '127.0.0.1', port: 0, ...options } })
+  const { port } = await cloud.listen(0, '127.0.0.1')
+  const base = `http://127.0.0.1:${port}`
+  const signup = (name = 'Test memory') =>
+    fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name }) })
+  let rpcId = 0
+  const rpc = async (url, method, params, headers = {}) => {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }),
+    })
+    return { status: response.status, body: await response.json().catch(() => null) }
+  }
+  const tool = async (url, name, args, headers) => {
+    const { body } = await rpc(url, 'tools/call', { name, arguments: args }, headers)
+    return { isError: body.result.isError, value: body.result.isError ? body.result.content[0].text : JSON.parse(body.result.content[0].text) }
+  }
+  try {
+    await fn({ base, dir, cloud, signup, rpc, tool })
+  } finally {
+    await cloud.close()
+  }
+}
+
+test('cloud: sign up, then use the memory over remote MCP', () =>
+  withCloud({}, async ({ base, signup, rpc, tool }) => {
+    const created = await signup('Ana')
+    assert.equal(created.status, 201)
+    const account = await created.json()
+    assert.match(account.token, /^syn_/)
+    assert.equal(account.mcpUrl, `${base}/mcp/${account.token}`)
+    assert.equal(account.mapUrl, `${base}/m/${account.token}/`)
+
+    const init = await rpc(account.mcpUrl, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } })
+    assert.equal(init.status, 200)
+    assert.equal(init.body.result.protocolVersion, '2025-06-18')
+    assert.match(init.body.result.instructions, /remember/)
+
+    const listed = await rpc(account.mcpUrl, 'tools/list')
+    assert.ok(listed.body.result.tools.some((t) => t.name === 'recall'))
+
+    const note = await fetch(account.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) })
+    assert.equal(note.status, 202)
+
+    const stored = await tool(account.mcpUrl, 'remember', { question: 'Which editor does Ana use?', answer: 'Neovim with the LazyVim setup.' })
+    assert.equal(stored.isError, false)
+    const recalled = await tool(account.mcpUrl, 'recall', { query: 'Which editor does Ana use?' })
+    assert.equal(recalled.value.source, 'memory')
+    assert.match(recalled.value.answer, /Neovim/)
+
+    // The same memory through a bearer token.
+    const viaBearer = await tool(`${base}/mcp`, 'recall', { query: 'Which editor does Ana use?' }, { authorization: `Bearer ${account.token}` })
+    assert.equal(viaBearer.value.source, 'memory')
+
+    const stats = await tool(account.mcpUrl, 'stats', {})
+    assert.equal(stats.value.brain.dbPath, undefined, 'server paths stay hidden')
+  }))
+
+test('cloud: memories are isolated, and bad tokens are refused', () =>
+  withCloud({}, async ({ base, signup, rpc, tool }) => {
+    const a = await (await signup('A')).json()
+    const b = await (await signup('B')).json()
+    await tool(a.mcpUrl, 'remember', { question: 'What is the vault door code?', answer: 'Blue heron at dawn.' })
+    const fromB = await tool(b.mcpUrl, 'recall', { query: 'What is the vault door code?' })
+    assert.notEqual(fromB.value.source, 'memory')
+    assert.equal(fromB.value.matches.length, 0)
+
+    const bad = await rpc(`${base}/mcp/syn_${'x'.repeat(43)}`, 'tools/list')
+    assert.equal(bad.status, 401)
+    const none = await rpc(`${base}/mcp`, 'tools/list')
+    assert.equal(none.status, 401)
+    const page = await fetch(`${base}/m/nope/`)
+    assert.equal(page.status, 404)
+  }))
+
+test('cloud: the memory map works under the secret link, server settings do not', () =>
+  withCloud({}, async ({ base, signup, tool }) => {
+    const account = await (await signup('Map')).json()
+    const redirect = await fetch(`${base}/m/${account.token}`, { redirect: 'manual' })
+    assert.equal(redirect.status, 308)
+    const page = await fetch(account.mapUrl)
+    assert.equal(page.status, 200)
+    assert.equal(page.headers.get('referrer-policy'), 'no-referrer')
+    assert.match(await page.text(), /<body[^>]*data-online="1"/)
+    const css = await fetch(`${account.mapUrl}style.css`)
+    assert.equal(css.status, 200)
+
+    await tool(account.mcpUrl, 'remember', { question: 'What is our deploy day?', answer: 'Tuesdays.' })
+    const stats = await (await fetch(`${account.mapUrl}api/stats`)).json()
+    assert.equal(stats.counts.neurons, 1)
+    assert.equal(stats.brain.dbPath, undefined)
+
+    const settings = await fetch(`${account.mapUrl}api/settings`)
+    assert.equal(settings.status, 403)
+    const key = await fetch(`${account.mapUrl}api/settings/llm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"action":"save","apiKey":"sk-ant-x"}' })
+    assert.equal(key.status, 403)
+
+    const info = await (await fetch(`${account.mapUrl}api/account`)).json()
+    assert.equal(info.name, 'Map')
+    assert.equal(info.facts, 1)
+    const connect = await fetch(`${account.mapUrl}connect`)
+    assert.equal(connect.status, 200)
+
+    // The map's own calls (fact details, links, delete) work under the link.
+    const factId = (await (await fetch(`${account.mapUrl}api/search?q=deploy`)).json()).results?.[0]?.id ?? stats.strongest?.[0]?.id
+    const graph = await (await fetch(`${account.mapUrl}api/graph?limit=10`)).json()
+    const id = factId ?? graph.nodes[0].id
+    assert.equal((await fetch(`${account.mapUrl}api/neurons/${id}`)).status, 200)
+    assert.equal((await fetch(`${account.mapUrl}api/traverse?start=${id}`)).status, 200)
+    assert.equal((await fetch(`${account.mapUrl}api/neurons/${id}`, { method: 'DELETE' })).status, 200)
+    assert.equal((await (await fetch(`${account.mapUrl}api/stats`)).json()).counts.neurons, 0)
+  }))
+
+test('cloud: deleting a memory removes its data and its link', () =>
+  withCloud({}, async ({ dir, signup, tool, cloud }) => {
+    const account = await (await signup('Temp')).json()
+    await tool(account.mcpUrl, 'remember', { question: 'Temporary?', answer: 'Yes.' })
+    const id = cloud.accounts.byToken(account.token).id
+    assert.ok(existsSync(join(dir, 'users', id, 'synapse.db')))
+    const deleted = await fetch(`${account.mapUrl}api/account`, { method: 'DELETE' })
+    assert.equal(deleted.status, 200)
+    assert.equal(existsSync(join(dir, 'users', id)), false)
+    assert.equal(cloud.accounts.byToken(account.token), null)
+    const after = await fetch(account.mcpUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"jsonrpc":"2.0","id":1,"method":"ping"}' })
+    assert.equal(after.status, 401)
+  }))
+
+test('cloud: limits on sign-ups, request rate and memory size', () =>
+  withCloud({ signupsPerHourPerIp: 2, requestsPerMinutePerMemory: 4, maxFactsPerMemory: 1 }, async ({ signup, rpc, tool }) => {
+    const account = await (await signup('One')).json()
+    assert.equal((await signup('Two')).status, 201)
+    assert.equal((await signup('Three')).status, 429)
+
+    const first = await tool(account.mcpUrl, 'remember', { question: 'First fact?', answer: 'One.' })
+    assert.equal(first.isError, false)
+    const second = await tool(account.mcpUrl, 'remember', { question: 'Second fact about something else?', answer: 'Two.' })
+    assert.equal(second.isError, true)
+    assert.match(second.value, /full/)
+
+    let limited = false
+    for (let i = 0; i < 4; i += 1) if ((await rpc(account.mcpUrl, 'ping')).status === 429) limited = true
+    assert.ok(limited, 'a runaway client is slowed down')
+  }))
+
+test('cloud: idle memories are closed and reopen on demand', () =>
+  withCloud({}, async ({ signup, tool, cloud }) => {
+    const account = await (await signup('Idle')).json()
+    await tool(account.mcpUrl, 'remember', { question: 'Does it persist?', answer: 'Yes, on disk.' })
+    assert.equal(cloud.open.size, 1)
+    assert.equal(cloud.closeIdle(0), 1)
+    assert.equal(cloud.open.size, 0)
+    const again = await tool(account.mcpUrl, 'recall', { query: 'Does it persist?' })
+    assert.equal(again.value.source, 'memory')
+  }))

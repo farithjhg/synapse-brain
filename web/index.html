@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Synapse · memory map</title>
+    <meta
+      name="description"
+      content="A living map of everything your AI remembers: facts, the links between them, and which ones each answer used."
+    />
+    <link rel="stylesheet" href="style.css" />
+    <link
+      rel="icon"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='32' r='11' fill='%235eead4'/%3E%3Ccircle cx='12' cy='16' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='54' cy='18' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='50' cy='52' r='4' fill='%23a78bfa'/%3E%3Ccircle cx='14' cy='48' r='4' fill='%23a78bfa'/%3E%3Cg stroke='%235eead4' stroke-width='2' opacity='.7'%3E%3Cpath d='M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48'/%3E%3C/g%3E%3C/svg%3E"
+    />
+  </head>
+  <body>
+    <div class="ambient" aria-hidden="true">
+      <div class="glow glow-a"></div>
+      <div class="glow glow-b"></div>
+      <div class="grid"></div>
+    </div>
+
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <svg class="brand-mark" viewBox="0 0 64 64" aria-hidden="true">
+            <g class="mark-links" stroke="currentColor" stroke-width="1.4" opacity="0.55">
+              <path d="M32 32 12 16M32 32l22-14M32 32l18 20M32 32 14 48" />
+            </g>
+            <g fill="var(--teal)">
+              <circle cx="12" cy="16" r="2.6" />
+              <circle cx="54" cy="18" r="2.6" />
+              <circle cx="50" cy="52" r="2.6" />
+              <circle cx="14" cy="48" r="2.6" />
+            </g>
+            <circle class="mark-core" cx="32" cy="32" r="9.5" fill="var(--teal)" />
+            <circle class="mark-halo" cx="32" cy="32" r="9.5" fill="none" stroke="var(--teal)" stroke-width="1" />
+          </svg>
+          <div class="brand-text">
+            <h1>Synapse</h1>
+            <p>what your AI remembers</p>
+          </div>
+        </div>
+
+        <div class="stat-row" id="stats" aria-live="polite">
+          <div class="stat">
+            <span class="stat-value" id="stat-neurons">—</span>
+            <span class="stat-label">facts</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-synapses">—</span>
+            <span class="stat-label">links</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-hits">—</span>
+            <span class="stat-label">recalled</span>
+          </div>
+          <div class="stat">
+            <span class="stat-value" id="stat-coverage">—</span>
+            <span class="stat-label">coverage</span>
+          </div>
+        </div>
+
+        <div class="top-actions">
+          <a class="btn ghost settings-link" href="settings" id="settings-link" title="LLM key, embeddings, security and maintenance">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="2.6" fill="none" stroke="currentColor" stroke-width="1.3"/><path d="M10 2.5v2.2M10 15.3v2.2M2.5 10h2.2M15.3 10h2.2M4.7 4.7l1.6 1.6M13.7 13.7l1.6 1.6M4.7 15.3l1.6-1.6M13.7 6.3l1.6-1.6" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/></svg>
+            Config &amp; security
+            <i class="attention" id="settings-attention" hidden></i>
+          </a>
+          <span class="live" id="live"><i></i>live</span>
+        </div>
+      </header>
+
+      <main class="layout">
+        <section class="stage" id="stage">
+          <canvas id="graph" aria-label="Map of remembered facts and the links between them"></canvas>
+
+          <div class="stage-empty" id="empty">
+            <div class="empty-orbit" aria-hidden="true">
+              <span></span><span></span><span></span><span></span>
+              <b></b>
+            </div>
+            <h2>Nothing remembered yet</h2>
+            <p>
+              Tell your AI something worth keeping, like “Remember that I prefer pnpm”.
+              It appears here, and every app connected to this memory can use it.
+            </p>
+            <code>tell → remember → recall anywhere</code>
+          </div>
+
+          <div class="legend" aria-hidden="true">
+            <span><i class="dot associate"></i>associates</span>
+            <span><i class="dot coact"></i>co-activates</span>
+            <span><i class="dot consolidate"></i>consolidates</span>
+            <span><i class="dot shares"></i>shares entity</span>
+            <span><i class="dot similar"></i>look-alike</span>
+            <span><i class="dot entity"></i>entity</span>
+          </div>
+
+          <div class="modebar" role="toolbar" aria-label="Graph view">
+            <div class="seg">
+              <button type="button" data-mode="map" aria-pressed="true">Map</button>
+              <button type="button" data-mode="explore" aria-pressed="false">Explore</button>
+            </div>
+            <label><input type="checkbox" data-show="showFacts" checked /> facts</label>
+            <label><input type="checkbox" data-show="showEntities" checked /> entities</label>
+            <span class="explore-hint hidden" id="explore-hint">double-click a node to expand it</span>
+          </div>
+
+          <form class="ask" id="ask-form" autocomplete="off">
+            <svg class="ask-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="10.5" cy="10.5" r="6.2" fill="none" stroke="currentColor" stroke-width="1.6" />
+              <path d="m15.4 15.4 5 5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" />
+            </svg>
+            <label class="sr-only" for="ask-input">Ask your memory</label>
+            <input
+              id="ask-input"
+              type="text"
+              placeholder="Ask your memory a question…"
+              spellcheck="false"
+            />
+            <button class="btn primary" type="submit" id="ask-btn">Recall</button>
+          </form>
+
+          <article class="result-card hidden" id="result" aria-live="polite"></article>
+          <article class="detail-card hidden" id="detail"></article>
+          <div class="toast-stack" id="toasts" aria-live="polite"></div>
+        </section>
+
+        <aside class="rail">
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Teach a fact</h2>
+              <span class="hint">stored instantly</span>
+            </div>
+            <form id="teach-form" class="teach">
+              <label class="sr-only" for="teach-q">Question</label>
+              <input id="teach-q" type="text" placeholder="Question (canonical)" required maxlength="4000" />
+              <label class="sr-only" for="teach-a">Answer</label>
+              <textarea id="teach-a" placeholder="Answer to remember…" rows="3" required maxlength="20000"></textarea>
+              <div class="teach-row">
+                <label class="sr-only" for="teach-tags">Tags</label>
+                <input id="teach-tags" type="text" placeholder="tags, comma separated" />
+                <button class="btn subtle" type="submit">Remember</button>
+              </div>
+            </form>
+          </section>
+
+          <section class="panel review-panel">
+            <div class="panel-head">
+              <h2>Review queue</h2>
+              <span class="hint" id="review-hint"></span>
+            </div>
+            <ul class="review" id="review">
+              <li class="feed-empty">Nothing waiting for review.</li>
+            </ul>
+          </section>
+
+          <section class="panel grow">
+            <div class="panel-head">
+              <h2>Memory activity</h2>
+              <span class="hint" id="feed-hint"></span>
+            </div>
+            <ul class="feed" id="feed">
+              <li class="feed-empty">Nothing recalled yet.</li>
+            </ul>
+          </section>
+
+          <section class="panel">
+            <div class="panel-head">
+              <h2>Regions</h2>
+              <span class="hint">tags</span>
+            </div>
+            <div class="tags" id="tags">
+              <span class="tags-empty">Tag facts to grow regions.</span>
+            </div>
+          </section>
+        </aside>
+      </main>
+    </div>
+
+    <script type="module" src="app.js"></script>
+  </body>
+</html>

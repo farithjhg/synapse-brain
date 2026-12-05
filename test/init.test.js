@@ -1,0 +1,128 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, sep } from 'node:path'
+import { runInit, serverCommand, formatInit } from '../src/init.js'
+import { loadDemo, DEMO_FACTS } from '../src/demo.js'
+import { tempDir, testBrain } from './helpers.js'
+
+const server = { command: 'node', args: ['/opt/synapse/src/cli.js', 'mcp'] }
+const noClaude = () => {
+  throw new Error('not installed')
+}
+
+function fakeHome() {
+  const home = tempDir()
+  mkdirSync(join(home, '.cursor'), { recursive: true })
+  return home
+}
+
+test('init: adds Synapse to detected apps and keeps their other servers', () => {
+  const home = fakeHome()
+  const cursorFile = join(home, '.cursor', 'mcp.json')
+  writeFileSync(cursorFile, JSON.stringify({ mcpServers: { other: { command: 'x', args: [] } }, theme: 'dark' }))
+
+  const outcome = runInit({ home, platform: 'linux', env: {}, run: noClaude, server })
+  const byId = Object.fromEntries(outcome.results.map((result) => [result.id, result.status]))
+  assert.equal(byId.cursor, 'added')
+  assert.equal(byId['claude-code'], 'not-found')
+  assert.equal(byId.windsurf, 'not-found')
+
+  const file = JSON.parse(readFileSync(cursorFile, 'utf8'))
+  assert.deepEqual(file.mcpServers.synapse, server)
+  assert.deepEqual(file.mcpServers.other, { command: 'x', args: [] })
+  assert.equal(file.theme, 'dark')
+  assert.ok(existsSync(`${cursorFile}.bak`))
+
+  const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server })
+  assert.equal(again.results.find((result) => result.id === 'cursor').status, 'unchanged')
+  assert.match(formatInit(outcome), /Cursor\s+added/)
+})
+
+test('init: an entry pointing elsewhere is kept unless --force, invalid JSON is never touched', () => {
+  const home = fakeHome()
+  const cursorFile = join(home, '.cursor', 'mcp.json')
+  writeFileSync(cursorFile, JSON.stringify({ mcpServers: { synapse: { command: 'old', args: [] } } }))
+  const kept = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['cursor'] })
+  assert.equal(kept.results[0].status, 'skipped')
+  assert.equal(JSON.parse(readFileSync(cursorFile, 'utf8')).mcpServers.synapse.command, 'old')
+
+  const forced = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['cursor'], force: true })
+  assert.equal(forced.results[0].status, 'replaced')
+
+  writeFileSync(cursorFile, '{ broken')
+  const broken = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['cursor'] })
+  assert.equal(broken.results[0].status, 'error')
+  assert.equal(readFileSync(cursorFile, 'utf8'), '{ broken')
+})
+
+test('init: dry run writes nothing; Claude Code is set up through its own CLI', () => {
+  const home = fakeHome()
+  const calls = []
+  const run = (bin, args) => {
+    calls.push([bin, ...args].join(' '))
+    return 'ok'
+  }
+  const dry = runInit({ home, platform: 'linux', env: {}, run, server, dryRun: true, all: true })
+  assert.ok(dry.results.every((result) => result.status === 'would-add'))
+  assert.equal(existsSync(join(home, '.cursor', 'mcp.json')), false)
+  assert.ok(!calls.some((call) => call.includes('mcp add')))
+
+  const real = runInit({ home, platform: 'linux', env: {}, run, server, only: ['claude-code'] })
+  assert.equal(real.results[0].status, 'added')
+  assert.ok(calls.includes('claude mcp add --scope user synapse -- node /opt/synapse/src/cli.js mcp'))
+})
+
+test('init: an npx install registers itself through npx, a checkout through node', () => {
+  assert.deepEqual(serverCommand({ root: `${sep}home${sep}.npm${sep}_npx${sep}abc${sep}node_modules${sep}synapse-brain` }).args, ['-y', 'synapse-brain', 'mcp'])
+  const local = serverCommand({ root: `${sep}work${sep}synapse`, execPath: 'node' })
+  assert.equal(local.command, 'node')
+  assert.equal(local.args.at(-1), 'mcp')
+})
+
+test('demo: loads the demo memory, links it, and admits what it does not know', async () => {
+  const { brain } = testBrain(tempDir(), { llm: { enabled: false } })
+  try {
+    const loaded = await loadDemo(brain)
+    assert.equal(loaded.facts, DEMO_FACTS.length)
+    assert.ok(brain.store.countSynapses() > 0, 'consolidation linked related facts')
+    const asked = Object.fromEntries(loaded.asked.map((entry) => [entry.query, entry.source]))
+    assert.equal(asked['how do we deploy to production'], 'memory')
+    assert.notEqual(asked['what is the office wifi password'], 'memory')
+  } finally {
+    brain.close()
+  }
+})
+
+test('config: an explicit SYNAPSE_HOME wins over a checkout that has its own data', async () => {
+  const { loadConfig } = await import('../src/config.js')
+  const home = tempDir()
+  const saved = { SYNAPSE_HOME: process.env.SYNAPSE_HOME, BRAIN_CONFIG: process.env.BRAIN_CONFIG, BRAIN_DATA_DIR: process.env.BRAIN_DATA_DIR }
+  process.env.SYNAPSE_HOME = home
+  delete process.env.BRAIN_CONFIG
+  delete process.env.BRAIN_DATA_DIR
+  try {
+    const config = loadConfig()
+    assert.equal(config.paths.dataDir, join(home, 'data'))
+    assert.equal(config.configPath, join(home, 'config.json'))
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+})
+
+test('init: finds Claude Code in ~/.local/bin when it is not on PATH', () => {
+  const home = tempDir()
+  const calls = []
+  const run = (bin, args) => {
+    calls.push([bin, ...args])
+    if (bin === 'claude') throw Object.assign(new Error('spawn claude ENOENT'), { code: 'ENOENT' })
+    return 'ok'
+  }
+  const { results } = runInit({ home, only: ['claude-code'], run, server: { command: 'node', args: ['cli.js', 'mcp'] } })
+  assert.equal(results[0].status, 'added')
+  const localBin = join(home, '.local', 'bin', 'claude')
+  assert.deepEqual(calls.at(-1), [localBin, 'mcp', 'add', '--scope', 'user', 'synapse', '--', 'node', 'cli.js', 'mcp'])
+})
