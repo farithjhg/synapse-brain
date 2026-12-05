@@ -21,7 +21,7 @@
     "start": "node src/cli.js serve",
     "mcp": "node src/cli.js mcp",
     "demo": "node src/cli.js demo",
-    "test": "node --test test/"
+    "test": "node --test \"test/*.test.js\""
   },
   "keywords": [
     "mcp",
