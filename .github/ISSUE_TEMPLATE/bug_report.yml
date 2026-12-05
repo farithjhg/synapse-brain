@@ -1,0 +1,41 @@
+name: Bug report
+description: Something doesn't work as described
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: Steps to reproduce, what you expected, and what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: recall
+    attributes:
+      label: Recall details (for wrong or missing answers)
+      description: The stored facts, the question, and the `basis` part of the recall result. Remove anything private.
+      render: json
+  - type: input
+    id: version
+    attributes:
+      label: Synapse version
+      placeholder: "synapse --version"
+    validations:
+      required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      options: [Local (init / mcp), Online (cloud), Demo]
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: OS, Node version, agent app
+      placeholder: "macOS 15, Node 22.12, Claude Desktop"
+  - type: dropdown
+    id: embeddings
+    attributes:
+      label: Embeddings
+      options: [Ollama (model in use below), Keywords only, Not sure]

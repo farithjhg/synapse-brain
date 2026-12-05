@@ -1,0 +1,67 @@
+# Contributing to Synapse
+
+Thanks for helping. Synapse is small on purpose: plain Node.js, no runtime dependencies, one SQLite file per memory. Changes that keep it that way are the easiest to accept.
+
+## Set up
+
+You need Node 22.5 or newer. There is nothing to install.
+
+```bash
+git clone https://github.com/farithjhg/synapse-brain.git synapse && cd synapse
+npm test                 # the whole suite, about a second
+node src/cli.js demo     # the memory map on a demo memory
+```
+
+For recall by meaning, install [Ollama](https://ollama.com) and run `ollama pull embeddinggemma`.
+
+## Keep your own memory out of it
+
+Commands use `~/.synapse`, or `data/` inside a checkout. When you try things by hand, point them at a scratch folder:
+
+```bash
+SYNAPSE_HOME=/tmp/synapse-scratch node src/cli.js remember "Test?" "Yes."
+```
+
+Tests already do this. Never commit `config.json`, `data/` or anything with a real API key.
+
+## Where things live
+
+| Path | What it is |
+| --- | --- |
+| `src/brain.js` | Remember, recall, search, consolidation (dream) |
+| `src/embed.js` | Tokenizing, stemming, keyword vectors |
+| `src/embedder.js` | Ollama embeddings and the vector index |
+| `src/mcp.js` | MCP tools and the instructions agents see |
+| `src/http.js`, `web/` | Memory map and its API |
+| `src/cloud.js`, `web/cloud/` | Online multi-user server |
+| `src/init.js` | `synapse init` for agent apps |
+| `src/secrets.js` | Secret detection on remember |
+| `test/` | `node:test` suites |
+| `scripts/` | ABCD and scale benchmarks |
+
+## Changes to recall
+
+Recall is the product, so a change that moves scores needs numbers:
+
+1. Run the ABCD benchmark before and after, with and without embeddings (see the README). The dataset is public: clone [asappresearch/abcd](https://github.com/asappresearch/abcd) and pass its `data` folder.
+2. Put both results in the pull request: answered, right when it answers, right procedure first.
+3. If you touch speed-sensitive code, also run `node scripts/scale-bench.mjs 10000`.
+
+A change that answers more often but is wrong more often is usually a regression. Saying "not sure" is the feature.
+
+## Style
+
+- ES modules, two-space indent, no semicolons, single quotes.
+- No new runtime dependencies. Dev tooling is fine if CI doesn't need it.
+- Comments explain why, not what.
+- Every bug fix comes with a test that fails without it.
+
+## Pull requests
+
+- One topic per pull request.
+- `npm test` passes.
+- User-visible changes get a line in `CHANGELOG.md`.
+
+## Reporting bugs
+
+Open an issue with the steps to reproduce, what you expected and what happened. For recall problems, include the stored facts, the question, and the `basis` part of the recall result. Security problems go through [SECURITY.md](SECURITY.md), not public issues.

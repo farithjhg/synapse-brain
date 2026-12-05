@@ -14,7 +14,8 @@
     "web/",
     "config.example.json",
     "README.md",
-    "LICENSE"
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "start": "node src/cli.js serve",

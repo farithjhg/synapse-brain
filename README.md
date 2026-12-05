@@ -1,10 +1,17 @@
 # Synapse
 
+[![CI](https://github.com/farithjhg/synapse-brain/actions/workflows/ci.yml/badge.svg)](https://github.com/farithjhg/synapse-brain/actions/workflows/ci.yml)
+[![npm](https://img.shields.io/npm/v/synapse-brain)](https://www.npmjs.com/package/synapse-brain)
+[![Node](https://img.shields.io/node/v/synapse-brain)](package.json)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+
 **A memory your AI shares across apps, that you can see, and that says "not sure" instead of making things up.**
 
 Your AI forgets you every chat. Built-in memories are locked to one app and hard to inspect. Synapse is one memory for Claude, Cursor, Claude Code and any app that speaks MCP. You teach it once, it's there everywhere, and a live map shows exactly what it knows.
 
-<!-- TODO before launch: a 20-second GIF of the memory map lighting up on a recall -->
+![The memory map: a question lights up the facts behind its answer; an unknown question gets "doesn't know" instead of a guess](docs/demo.gif)
+
+<sub>`npx synapse-brain demo` opens this map on a demo memory.</sub>
 
 ## Two ways to use it
 
@@ -118,5 +125,7 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 npm test                              # 66 tests, no dependencies to install
 node scripts/scale-bench.mjs 10000    # speed at size
 ```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout, style and how to benchmark recall changes, [CHANGELOG.md](CHANGELOG.md) for releases, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
 MIT licensed. Issues and pull requests welcome.
