@@ -4,13 +4,23 @@ import { mkdirSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { loadConfig } from './config.js'
-import { Brain } from './brain.js'
-import { startHttpServer } from './http.js'
-import { startMcpServer } from './mcp.js'
-import { formatInit, runInit } from './init.js'
-import { loadDemo } from './demo.js'
-import { synapseHome } from './config.js'
+
+// node:sqlite prints "ExperimentalWarning: SQLite is an experimental feature"
+// on every run. It is noise for a CLI, so drop that one warning (and only it)
+// before anything loads SQLite: the modules below are imported dynamically.
+const emitWarning = process.emitWarning.bind(process)
+process.emitWarning = (warning, ...rest) => {
+  const type = typeof rest[0] === 'string' ? rest[0] : rest[0]?.type
+  if (type === 'ExperimentalWarning' && /SQLite/i.test(String(warning?.message ?? warning))) return
+  emitWarning(warning, ...rest)
+}
+
+const { loadConfig, synapseHome } = await import('./config.js')
+const { Brain } = await import('./brain.js')
+const { startHttpServer } = await import('./http.js')
+const { startMcpServer } = await import('./mcp.js')
+const { formatInit, runInit } = await import('./init.js')
+const { loadDemo } = await import('./demo.js')
 
 const { version: PKG_VERSION } = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
@@ -40,6 +50,7 @@ Environment:
   BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
   BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
   PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)
+  SYNAPSE_TRUST_PROXY=1  synapse cloud runs behind your own reverse proxy
 `
 
 function print(value) {
@@ -213,10 +224,14 @@ async function runCloud() {
       ...(process.env.PORT ? { port: Number(process.env.PORT) } : {}),
       ...(process.env.HOST ? { host: process.env.HOST } : {}),
       ...(process.env.SYNAPSE_PUBLIC_URL ? { publicUrl: process.env.SYNAPSE_PUBLIC_URL.replace(/\/+$/, '') } : {}),
+      ...(/^(1|true|yes)$/i.test(process.env.SYNAPSE_TRUST_PROXY ?? '') ? { trustProxy: true } : {}),
     },
   })
   const { url } = await cloud.listen()
   process.stdout.write(`Synapse online service: ${url}\nData: ${config.paths.dataDir}\n`)
+  if (!process.env.SYNAPSE_PUBLIC_URL) {
+    process.stderr.write('[synapse] SYNAPSE_PUBLIC_URL is not set: memory links are built from each request\'s Host header. Set it in production.\n')
+  }
   const stop = async () => {
     await cloud.close()
     process.exit(0)

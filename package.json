@@ -21,7 +21,8 @@
     "start": "node src/cli.js serve",
     "mcp": "node src/cli.js mcp",
     "demo": "node src/cli.js demo",
-    "test": "node --test \"test/*.test.js\""
+    "test": "node --test \"test/*.test.js\"",
+    "prepublishOnly": "npm test"
   },
   "keywords": [
     "mcp",
@@ -43,5 +44,8 @@
   "homepage": "https://github.com/farithjhg/synapse-brain#readme",
   "bugs": {
     "url": "https://github.com/farithjhg/synapse-brain/issues"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }

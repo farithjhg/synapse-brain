@@ -163,3 +163,69 @@ test('cloud: idle memories are closed and reopen on demand', () =>
     const again = await tool(account.mcpUrl, 'recall', { query: 'Does it persist?' })
     assert.equal(again.value.source, 'memory')
   }))
+
+test('cloud: over the open-memory cap, only the least recently used memory closes', () =>
+  withCloud({ maxOpenMemories: 3 }, async ({ signup, tool, cloud }) => {
+    const accounts = []
+    for (const name of ['one', 'two', 'three', 'four']) accounts.push(await (await signup(name)).json())
+    for (const account of accounts.slice(0, 3)) await tool(account.mcpUrl, 'stats', {})
+    assert.equal(cloud.open.size, 3)
+    const ids = [...cloud.open.keys()]
+    await tool(accounts[3].mcpUrl, 'stats', {})
+    assert.equal(cloud.open.size, 3, 'opening a fourth closes one, not all')
+    assert.ok(!cloud.open.has(ids[0]), 'the oldest one is closed')
+    assert.ok(cloud.open.has(ids[1]) && cloud.open.has(ids[2]))
+  }))
+
+test('cloud: a memory answering a request is never closed under it', () =>
+  withCloud({ maxOpenMemories: 1 }, async ({ signup, tool, cloud }) => {
+    const a = await (await signup('A')).json()
+    const b = await (await signup('B')).json()
+    await tool(a.mcpUrl, 'stats', {})
+    const [id] = cloud.open.keys()
+    cloud.open.get(id).busy = 1 // as if a request were in flight
+    await tool(b.mcpUrl, 'stats', {})
+    assert.ok(cloud.open.has(id), 'busy memory stays open')
+    assert.equal(cloud.open.size, 2, 'the cap is exceeded briefly instead')
+    cloud.open.get(id).busy = 0
+    assert.equal(cloud.closeIdle(0), 2)
+  }))
+
+test('cloud: every message in a batch counts against the rate limit', () =>
+  withCloud({ requestsPerMinutePerMemory: 5, maxBatch: 10 }, async ({ signup }) => {
+    const account = await (await signup('Batch')).json()
+    const batch = (n) => fetch(account.mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(Array.from({ length: n }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'tools/list' }))),
+    })
+    assert.equal((await batch(11)).status, 413, 'over maxBatch')
+    assert.equal((await batch(5)).status, 200)
+    assert.equal((await batch(1)).status, 429, 'the batch of 5 used up the minute')
+  }))
+
+test('cloud: X-Forwarded-For is ignored unless the proxy is trusted', async () => {
+  await withCloud({ signupsPerHourPerIp: 1 }, async ({ base }) => {
+    const signupFrom = (ip) => fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip }, body: '{"name":"x"}' })
+    assert.equal((await signupFrom('1.1.1.1')).status, 201)
+    assert.equal((await signupFrom('2.2.2.2')).status, 429, 'a spoofed header does not reset the limit')
+  })
+  await withCloud({ signupsPerHourPerIp: 1, trustProxy: true }, async ({ base }) => {
+    const signupFrom = (xff) => fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': xff }, body: '{"name":"x"}' })
+    assert.equal((await signupFrom('9.9.9.9, 1.1.1.1')).status, 201)
+    assert.equal((await signupFrom('8.8.8.8, 1.1.1.1')).status, 429, 'the address the proxy appended counts, not one the client sent')
+    assert.equal((await signupFrom('2.2.2.2')).status, 201)
+  })
+})
+
+test('cloud: the rate limiter prunes instead of resetting everyone', async () => {
+  const { RateLimiter } = await import('../src/cloud.js')
+  const limiter = new RateLimiter(1, 1000, 3)
+  assert.equal(limiter.allow('victim', 0), true)
+  assert.equal(limiter.allow('victim', 1), false)
+  for (const key of ['a', 'b']) limiter.allow(key, 2)
+  limiter.allow('c', 3) // over maxKeys: the oldest key goes
+  assert.equal(limiter.counts.size, 3)
+  limiter.allow('victim', 4)
+  assert.equal(limiter.allow('c', 5), false, 'newer counts survive')
+})

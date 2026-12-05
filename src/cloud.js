@@ -33,6 +33,10 @@ export const CLOUD_DEFAULTS = {
   signupsPerHourPerIp: 10,
   requestsPerMinutePerMemory: 240,
   maxBodyBytes: 1_000_000,
+  maxBatch: 50,
+  // Only behind a reverse proxy you run: then the address it appends to
+  // X-Forwarded-For, and its X-Forwarded-Proto, are believed.
+  trustProxy: false,
 }
 
 const MIME = {
@@ -85,24 +89,49 @@ async function readBody(request, limit) {
   }
 }
 
-/** Fixed-window counters, enough to stop a runaway agent or a signup flood. */
-class RateLimiter {
-  constructor(limit, windowMs) {
+/**
+ * Fixed-window counters, enough to stop a runaway agent or a signup flood.
+ * `cost` counts a batch of N messages as N requests. When too many keys are
+ * tracked, expired windows go first, then the oldest; live counts are never
+ * reset wholesale, so a flood of new keys cannot wipe everyone's limits.
+ */
+export class RateLimiter {
+  constructor(limit, windowMs, maxKeys = 50_000) {
     this.limit = limit
     this.windowMs = windowMs
+    this.maxKeys = maxKeys
     this.counts = new Map()
   }
 
-  allow(key, now = Date.now()) {
+  allow(key, now = Date.now(), cost = 1) {
     const entry = this.counts.get(key)
     if (!entry || now - entry.start >= this.windowMs) {
-      this.counts.set(key, { start: now, n: 1 })
-      if (this.counts.size > 50_000) this.counts.clear()
-      return true
+      this.counts.delete(key)
+      this.counts.set(key, { start: now, n: cost })
+      if (this.counts.size > this.maxKeys) this.prune(now)
+      return cost <= this.limit
     }
-    entry.n += 1
+    entry.n += cost
     return entry.n <= this.limit
   }
+
+  prune(now) {
+    for (const [key, entry] of this.counts) if (now - entry.start >= this.windowMs) this.counts.delete(key)
+    // Map order is insertion order, so the first keys are the oldest windows.
+    for (const key of this.counts.keys()) {
+      if (this.counts.size <= this.maxKeys) break
+      this.counts.delete(key)
+    }
+  }
+}
+
+/** The client address: the socket's, or the one a trusted proxy appended last. */
+export function clientIp(request, trustProxy) {
+  if (trustProxy) {
+    const hops = String(request.headers['x-forwarded-for'] ?? '').split(',').map((hop) => hop.trim()).filter(Boolean)
+    if (hops.length > 0) return hops[hops.length - 1]
+  }
+  return request.socket.remoteAddress || '?'
 }
 
 /** Accounts: id, display name, token hash. */
@@ -174,7 +203,7 @@ export function createCloudServer({ config, options = {} }) {
   function memoryFor(account) {
     let entry = open.get(account.id)
     if (!entry) {
-      if (open.size >= settings.maxOpenMemories) closeIdle(0, 1)
+      if (open.size >= settings.maxOpenMemories) closeIdle(settings.idleCloseMs, open.size - settings.maxOpenMemories + 1)
       const dir = join(dataDir, 'users', account.id)
       mkdirSync(dir, { recursive: true })
       const tenantConfig = {
@@ -198,27 +227,43 @@ export function createCloudServer({ config, options = {} }) {
         delete value.brain.dashboardUrl
         return value
       }
-      entry = { brain, config: tenantConfig, mcp: createMcpHandler({ brain }), lastUsed: Date.now() }
+      entry = { brain, config: tenantConfig, mcp: createMcpHandler({ brain }), lastUsed: Date.now(), busy: 0 }
       open.set(account.id, entry)
     }
     entry.lastUsed = Date.now()
     return entry
   }
 
-  /** Close memories idle for idleMs (live dashboards keep theirs open), at least `atLeast` if over the cap. */
+  /**
+   * Close memories idle for idleMs, and if `atLeast` is set, close that many
+   * more, least recently used first. A memory that is answering a request, or
+   * that has a live map open, is never closed. If every memory is in use, the
+   * cap is exceeded for a moment rather than breaking a request.
+   */
   function closeIdle(idleMs = settings.idleCloseMs, atLeast = 0) {
     const now = Date.now()
     const byAge = [...open.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed)
     let closed = 0
     for (const [id, entry] of byAge) {
-      const watched = entry.brain.events.listenerCount('event') > 0
-      if ((now - entry.lastUsed >= idleMs && !watched) || closed < atLeast) {
-        entry.brain.close()
-        open.delete(id)
-        closed += 1
-      }
+      if (entry.busy > 0 || entry.brain.events.listenerCount('event') > 0) continue
+      if (now - entry.lastUsed < idleMs && closed >= atLeast) continue
+      entry.brain.close()
+      open.delete(id)
+      closed += 1
     }
     return closed
+  }
+
+  /** Run fn with an open memory that cannot be closed until fn finishes. */
+  async function withMemory(account, fn) {
+    const entry = memoryFor(account)
+    entry.busy += 1
+    try {
+      return await fn(entry)
+    } finally {
+      entry.busy -= 1
+      entry.lastUsed = Date.now()
+    }
   }
   const sweeper = setInterval(() => closeIdle(), 60_000)
   sweeper.unref()
@@ -226,7 +271,8 @@ export function createCloudServer({ config, options = {} }) {
   // Behind a proxy (most hosts), X-Forwarded-Proto says whether links are https.
   const base = (request) => {
     if (publicUrl) return publicUrl
-    const proto = String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() === 'https' ? 'https' : 'http'
+    const forwarded = settings.trustProxy ? String(request.headers['x-forwarded-proto'] ?? '').split(',')[0].trim() : ''
+    const proto = forwarded === 'https' ? 'https' : 'http'
     return `${proto}://${request.headers.host ?? `localhost:${settings.port}`}`
   }
   const linksFor = (request, token) => {
@@ -250,14 +296,21 @@ export function createCloudServer({ config, options = {} }) {
     if (request.method === 'GET') return send(response, 405, { error: 'This server replies to POST only (no server-sent stream).' }, { allow: 'POST, DELETE' })
     if (request.method === 'DELETE') return send(response, 200, { ok: true })
     if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' }, { allow: 'POST, DELETE' })
-    if (!calls.allow(account.id)) return send(response, 429, { error: 'Too many requests for this memory; slow down.' }, { 'retry-after': '30' })
     const message = await readBody(request, settings.maxBodyBytes)
-    const { mcp } = memoryFor(account)
-    const replies = []
-    for (const item of Array.isArray(message) ? message : [message]) {
-      const reply = await mcp(item)
-      if (reply) replies.push(reply)
+    const items = Array.isArray(message) ? message : [message]
+    if (items.length > settings.maxBatch) return send(response, 413, { error: `A batch may hold at most ${settings.maxBatch} messages.` })
+    // Every message in a batch counts against the limit, not just the request.
+    if (!calls.allow(account.id, Date.now(), Math.max(1, items.length))) {
+      return send(response, 429, { error: 'Too many requests for this memory; slow down.' }, { 'retry-after': '30' })
     }
+    const replies = await withMemory(account, async ({ mcp }) => {
+      const out = []
+      for (const item of items) {
+        const reply = await mcp(item)
+        if (reply) out.push(reply)
+      }
+      return out
+    })
     accounts.touch(account.id)
     if (replies.length === 0) {
       response.writeHead(202, SECURITY_HEADERS)
@@ -268,12 +321,8 @@ export function createCloudServer({ config, options = {} }) {
 
   async function handleMemoryPage(request, response, account, token, rest, url) {
     if (rest === '') return send(response, 308, '', { location: `/m/${token}/` })
-    const { brain, config: tenantConfig } = memoryFor(account)
     if (rest.startsWith('/api/')) {
       if (!calls.allow(account.id)) return send(response, 429, { error: 'Too many requests; slow down.' })
-      if (rest === '/api/account' && request.method === 'GET') {
-        return send(response, 200, { name: account.name, createdAt: account.createdAt, ...linksFor(request, token), facts: brain.store.countNeurons() })
-      }
       if (rest === '/api/account' && request.method === 'DELETE') {
         entryClose(account.id)
         accounts.remove(account.id)
@@ -284,8 +333,13 @@ export function createCloudServer({ config, options = {} }) {
         const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
         if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
       }
-      if (await handleApi(request, response, { brain, config: tenantConfig, url, pathname: rest, online: true })) return
-      return send(response, 404, { error: 'not found' })
+      return withMemory(account, async ({ brain, config: tenantConfig }) => {
+        if (rest === '/api/account' && request.method === 'GET') {
+          return send(response, 200, { name: account.name, createdAt: account.createdAt, ...linksFor(request, token), facts: brain.store.countNeurons() })
+        }
+        if (await handleApi(request, response, { brain, config: tenantConfig, url, pathname: rest, online: true })) return
+        return send(response, 404, { error: 'not found' })
+      })
     }
     if (request.method !== 'GET') return send(response, 405, { error: 'method not allowed' })
     if (rest === '/') return serveFile(response, webDir, 'index.html', (html) => html.replace('<body', '<body data-online="1"'))
@@ -311,7 +365,7 @@ export function createCloudServer({ config, options = {} }) {
         if (request.method !== 'POST') return send(response, 405, { error: 'method not allowed' })
         const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
         if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
-        const ip = String(request.headers['x-forwarded-for'] ?? '').split(',')[0].trim() || request.socket.remoteAddress || '?'
+        const ip = clientIp(request, settings.trustProxy)
         if (!signups.allow(ip)) return send(response, 429, { error: 'Too many new memories from this address; try again in an hour.' })
         const body = await readBody(request, 10_000)
         const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)
