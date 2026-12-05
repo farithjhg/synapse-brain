@@ -1,0 +1,27 @@
+name: Release
+
+# Push a tag like v0.1.1 (matching package.json) to publish to npm.
+# Uses npm trusted publishing (OIDC): no token is stored in GitHub. Set it up
+# once on npmjs.com → synapse-brain → Settings → Trusted publishing, with this
+# repository and the workflow file name release.yml.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - name: Tag matches package.json
+        run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
+      - run: npm install -g npm@latest
+      - run: npm publish --provenance

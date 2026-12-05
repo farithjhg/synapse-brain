@@ -17,7 +17,7 @@ docker run -d -p 8787:8787 -v synapse-data:/data \
   -e SYNAPSE_PUBLIC_URL=https://memory.example.com synapse
 ```
 
-Put it behind HTTPS (Caddy, nginx, or your host's load balancer). **HTTPS is required**: the memory link is the password.
+Put it behind HTTPS (Caddy, nginx, or your host's load balancer). **HTTPS is required**: the memory link is the password. Behind that proxy, add `-e SYNAPSE_TRUST_PROXY=1` so the sign-up limit sees real client addresses.
 
 With recall by meaning (recommended, about 2 GB RAM extra):
 
@@ -35,13 +35,14 @@ Any host that runs a container with a persistent volume works: a small VPS, Fly.
 | Variable | Default | What it does |
 | --- | --- | --- |
 | `SYNAPSE_PUBLIC_URL` | from the request | Address used in the links people copy. Set it in production. |
+| `SYNAPSE_TRUST_PROXY` | off | Set to `1` only behind a reverse proxy you run. Then the client address it appends to `X-Forwarded-For` (used for the sign-up limit) and its `X-Forwarded-Proto` are believed. Off, both headers are ignored, so nobody can dodge the limit by sending them. |
 | `PORT`, `HOST` | `8787`, `0.0.0.0` | Where the server listens |
 | `BRAIN_DATA_DIR` | `~/.synapse/cloud` | Accounts database and one folder per memory |
 | `SYNAPSE_EMBEDDING` | `auto` | `auto`, `ollama` or `none` |
 | `SYNAPSE_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address |
 | `SYNAPSE_EMBEDDING_MODEL` | `embeddinggemma` | Embedding model name in Ollama |
 
-Limits are set in `config.json` under `"cloud"`: `maxFactsPerMemory` (20,000), `requestsPerMinutePerMemory` (240), `signupsPerHourPerIp` (10), `maxOpenMemories` (200), `idleCloseMs` (10 minutes).
+Limits are set in `config.json` under `"cloud"`: `maxFactsPerMemory` (20,000), `requestsPerMinutePerMemory` (240), `signupsPerHourPerIp` (10), `maxOpenMemories` (200), `idleCloseMs` (10 minutes), `maxBatch` (50 MCP messages per request; each one counts toward the per-minute limit).
 
 ## Data and backups
 
