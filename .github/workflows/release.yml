@@ -1,11 +1,9 @@
 name: Release
 
 # Push a tag like v0.1.1 (matching package.json) to publish to npm.
-# First release: add an npm granular access token (read and write, all
-# packages, bypass 2FA) as the repository secret NPM_TOKEN.
-# After that, prefer npm trusted publishing (OIDC) and delete the secret:
-# npmjs.com → synapse-brain → Settings → Trusted publishing, with this
-# repository and the workflow file name release.yml.
+# Publishing uses npm trusted publishing (OIDC): no token is stored anywhere.
+# npm trusts this repository's release.yml (npmjs.com → synapse-brain →
+# Settings → Trusted Publisher). Renaming this file breaks that link.
 on:
   push:
     tags: ['v*']
@@ -27,5 +25,3 @@ jobs:
         run: test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
       - run: npm install -g npm@latest
       - run: npm publish --provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

@@ -62,6 +62,14 @@ A change that answers more often but is wrong more often is usually a regression
 - `npm test` passes.
 - User-visible changes get a line in `CHANGELOG.md`.
 
+## Releasing
+
+Maintainers only. Releases publish from GitHub Actions with npm trusted publishing, so no npm token is involved.
+
+1. Bump `version` in `package.json` and add a section to `CHANGELOG.md`, in a pull request.
+2. After it merges, create a release on GitHub (Releases → Draft a new release) with a new tag `v<version>` on `main`. Pushing the tag from a terminal works too.
+3. The Release workflow checks that the tag matches `package.json`, runs the tests and publishes with provenance. If npm holds the version for review, approve it under Staged Packages in your npm account settings.
+
 ## Reporting bugs
 
 Open an issue with the steps to reproduce, what you expected and what happened. For recall problems, include the stored facts, the question, and the `basis` part of the recall result. Security problems go through [SECURITY.md](SECURITY.md), not public issues.
