@@ -4,9 +4,9 @@
  * file is copied to config.json.bak, and the new one replaces it atomically.
  */
 import { copyFileSync, existsSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { CURATION_DEFAULTS } from './context.js'
+import { CURATION_DEFAULTS, POLICY_VALUES } from './context.js'
 
-export const POLICY_VALUES = ['apply', 'review', 'discard']
+export { POLICY_VALUES }
 
 /** section -> field -> rule. Only these can be changed from the dashboard. */
 export const EDITABLE = {
