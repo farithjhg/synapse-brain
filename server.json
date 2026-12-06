@@ -1,0 +1,60 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.farithjhg/synapse-brain",
+  "title": "Synapse",
+  "description": "Shared memory for AI agents that says \"not sure\" instead of guessing, with a live memory map.",
+  "repository": {
+    "url": "https://github.com/farithjhg/synapse-brain",
+    "source": "github"
+  },
+  "version": "0.1.1",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "synapse-brain",
+      "version": "0.1.1",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "description": "Run the MCP server over stdio (also starts the local memory map)."
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "SYNAPSE_HOME",
+          "description": "Folder for config.json and the memory database (default: ~/.synapse).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string"
+        },
+        {
+          "name": "SYNAPSE_EMBEDDING",
+          "description": "Recall mode: auto (use Ollama when running), ollama, or none (keywords only).",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "auto",
+          "choices": [
+            "auto",
+            "ollama",
+            "none"
+          ]
+        },
+        {
+          "name": "SYNAPSE_OLLAMA_URL",
+          "description": "Ollama address for local embeddings.",
+          "isRequired": false,
+          "isSecret": false,
+          "format": "string",
+          "default": "http://127.0.0.1:11434"
+        }
+      ]
+    }
+  ]
+}
