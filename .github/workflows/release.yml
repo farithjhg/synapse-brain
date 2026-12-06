@@ -1,10 +1,11 @@
 name: Release
 
-# Push a tag like v0.1.1 (matching package.json and server.json) to publish
+# Push a tag like v0.1.2 (matching package.json and server.json) to publish
 # to npm, then list that version in the official MCP Registry.
 # Both use GitHub's identity token (OIDC): no token is stored anywhere.
 # npm trusts this repository's release.yml (npmjs.com → synapse-brain →
-# Settings → Trusted Publisher). Renaming this file breaks that link.
+# Settings → Trusted Publisher, with "npm publish" under Allowed actions).
+# Renaming this file breaks that link.
 on:
   push:
     tags: ['v*']
@@ -13,12 +14,8 @@ permissions:
   contents: read
   id-token: write
 
-env:
-  # Pinned, as the registry's guide recommends; bump deliberately.
-  MCP_PUBLISHER_VERSION: v1.8.1
-
 jobs:
-  publish:
+  npm:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -31,30 +28,26 @@ jobs:
           test "v$(node -p "require('./package.json').version")" = "$GITHUB_REF_NAME"
           test "v$(node -p "require('./server.json').version")" = "$GITHUB_REF_NAME"
       - run: npm install -g npm@latest
-      - run: npm publish --provenance
-
-      # The MCP Registry checks that the npm package above carries mcpName, so
-      # this runs only after npm publish succeeds.
-      - name: Install cosign
-        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
-      - name: Download and verify mcp-publisher
+      # Re-running a release must not fail on a version npm already holds,
+      # published or waiting for approval in Staged Packages.
+      - name: Publish to npm
         run: |
-          set -euo pipefail
-          os="$(uname -s | tr '[:upper:]' '[:lower:]')"
-          arch="$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/')"
-          archive="mcp-publisher_${os}_${arch}.tar.gz"
-          base_url="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          version="$(node -p "require('./package.json').version")"
+          if npm publish --provenance; then exit 0; fi
+          if npm view "synapse-brain@$version" version >/dev/null 2>&1; then
+            echo "synapse-brain@$version is already on npm; nothing to publish."
+            exit 0
+          fi
+          echo "::warning::npm publish failed. If npm holds $version for review, approve it under Staged Packages in your npm account settings; the MCP Registry job waits for it."
+          exit 1
 
-          curl --fail --location --silent --show-error --output "$archive" "$base_url/$archive"
-          curl --fail --location --silent --show-error --output "$archive.sigstore.json" "$base_url/$archive.sigstore.json"
-          cosign verify-blob \
-            --bundle "$archive.sigstore.json" \
-            --certificate-identity "https://github.com/modelcontextprotocol/registry/.github/workflows/release.yml@refs/tags/${MCP_PUBLISHER_VERSION}" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            "$archive"
-          tar xzf "$archive" mcp-publisher
-          rm -f "$archive" "$archive.sigstore.json"
-      - name: Sign in to the MCP Registry
-        run: ./mcp-publisher login github-oidc
-      - name: Publish to the MCP Registry
-        run: ./mcp-publisher publish
+  # npm may hold the version for approval, so the registry job waits for it.
+  # It runs even when the npm job failed, because a version already waiting
+  # in Staged Packages makes npm publish fail on a re-run.
+  mcp-registry:
+    needs: npm
+    if: ${{ !cancelled() }}
+    uses: ./.github/workflows/mcp-registry.yml
+    permissions:
+      contents: read
+      id-token: write
