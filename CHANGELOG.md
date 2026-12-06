@@ -2,6 +2,7 @@
 
 ## 0.1.1
 
+- Listed in the official MCP Registry as `io.github.farithjhg/synapse-brain` (`server.json`, and `mcpName` in `package.json`).
 - Online landing page fits phone screens: the sign-up form no longer runs past the right edge below about 430px wide.
 
 ## 0.1.0

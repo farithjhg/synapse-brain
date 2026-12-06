@@ -66,9 +66,9 @@ A change that answers more often but is wrong more often is usually a regression
 
 Maintainers only. Releases publish from GitHub Actions with npm trusted publishing, so no npm token is involved.
 
-1. Bump `version` in `package.json` and add a section to `CHANGELOG.md`, in a pull request.
+1. Bump `version` in `package.json` and in `server.json` (both `version` and `packages[0].version`; a test checks they match), and add a section to `CHANGELOG.md`, in a pull request.
 2. After it merges, create a release on GitHub (Releases → Draft a new release) with a new tag `v<version>` on `main`. Pushing the tag from a terminal works too.
-3. The Release workflow checks that the tag matches `package.json`, runs the tests and publishes with provenance. If npm holds the version for review, approve it under Staged Packages in your npm account settings.
+3. The Release workflow checks that the tag matches `package.json` and `server.json`, runs the tests, publishes to npm with provenance, then lists the version in the official MCP Registry as `io.github.farithjhg/synapse-brain`. If npm holds the version for review, approve it under Staged Packages in your npm account settings.
 
 ## Reporting bugs
 
