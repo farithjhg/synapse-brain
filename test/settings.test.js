@@ -160,3 +160,17 @@ test('Config & Security page: served at /settings, overview has no secrets', asy
     brain.close()
   }
 })
+
+test('the settings validator and curation accept the same policies', async () => {
+  const { POLICY_VALUES, CURATION_DEFAULTS, policy } = await import('../src/context.js')
+  const { validatePatch } = await import('../src/settings-store.js')
+  const kind = Object.keys(CURATION_DEFAULTS)[0]
+  for (const value of POLICY_VALUES) {
+    const { values, errors } = validatePatch({ curation: { [kind]: value } })
+    assert.deepEqual(errors, {}, value)
+    assert.equal(values.curation[kind], value)
+    assert.equal(policy({ curation: { [kind]: value } }, kind), value)
+  }
+  assert.ok(validatePatch({ curation: { [kind]: 'maybe' } }).errors[`curation.${kind}`])
+  assert.equal(policy({ curation: { [kind]: 'maybe' } }, kind), CURATION_DEFAULTS[kind])
+})

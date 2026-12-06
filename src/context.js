@@ -21,12 +21,13 @@ export const CURATION_DEFAULTS = {
   wrongFeedback: 'review',
 }
 
-const POLICIES = new Set(['apply', 'review', 'discard'])
+/** The curation policies, shared with the settings validator. */
+export const POLICY_VALUES = Object.freeze(['apply', 'review', 'discard'])
 export const FEEDBACK_VERDICTS = new Set(['helpful', 'wrong', 'outdated'])
 
 export function policy(config, kind) {
   const value = config.curation?.[kind] ?? CURATION_DEFAULTS[kind]
-  return POLICIES.has(value) ? value : CURATION_DEFAULTS[kind]
+  return POLICY_VALUES.includes(value) ? value : CURATION_DEFAULTS[kind]
 }
 
 const clamp = (value, low = 0, high = 1) => Math.min(high, Math.max(low, Number.isFinite(value) ? value : low))
