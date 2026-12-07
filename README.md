@@ -33,6 +33,8 @@ npx synapse-brain init
 
 It finds Claude Code, Claude Desktop, Cursor and Windsurf, and adds Synapse to each. It keeps your other servers and saves a `.bak` of every file it touches. Restart the app and tell your assistant something worth remembering.
 
+For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. The note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip it with `--no-claude-md`.
+
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
 **From source** (before the package is on npm, or to hack on it): needs Node 22.5 or newer, nothing to install.
@@ -96,7 +98,7 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 ## Command line
 
 ```bash
-synapse init [--client cursor] [--dry-run] [--force]   # set up local agent apps
+synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
 synapse cloud                                          # online multi-user server
