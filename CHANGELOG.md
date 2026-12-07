@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## 0.2.0
+
+**Upgrading from 0.1.x:** your memory is migrated automatically the first time 0.2.0 opens it. One behaviour changes: an agent marking a fact "outdated" now takes it out of recall at once (restore it from the review queue). To keep the old weight-only behaviour, set the staleness policy to "Only lower their weight" in Config & security.
 
 - **Replacing a fact is explicit.** `remember` takes `replaces` (a fact id or exact question): the old fact leaves recall and stays readable as history.
 - **"Outdated" takes a fact out of recall at once.** It used to only lower its weight, so a stale fact kept winning until someone reviewed it. With the default policy the review queue can restore it; the staleness policy `discard` keeps the old behaviour.
