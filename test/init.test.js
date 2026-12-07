@@ -126,3 +126,53 @@ test('init: finds Claude Code in ~/.local/bin when it is not on PATH', () => {
   const localBin = join(home, '.local', 'bin', 'claude')
   assert.deepEqual(calls.at(-1), [localBin, 'mcp', 'add', '--scope', 'user', 'synapse', '--', 'node', 'cli.js', 'mcp'])
 })
+
+test('init: adds the memory note to Claude Code\'s CLAUDE.md, keeping the rest of the file', () => {
+  const home = tempDir()
+  const file = join(home, '.claude', 'CLAUDE.md')
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  writeFileSync(file, '# My rules\n\nUse tabs.')
+  const run = () => 'ok'
+
+  const first = runInit({ home, only: ['claude-code'], run, server })
+  assert.deepEqual(first.results.map((result) => [result.id, result.status]), [['claude-code', 'added'], ['claude-md', 'added']])
+  const text = readFileSync(file, 'utf8')
+  assert.ok(text.startsWith('# My rules\n\nUse tabs.\n\n<!-- synapse:start -->'), 'the user\'s rules stay first and untouched')
+  assert.match(text, /mcp__synapse__recall/)
+  assert.equal(readFileSync(`${file}.bak`, 'utf8'), '# My rules\n\nUse tabs.')
+
+  const again = runInit({ home, only: ['claude-code'], run, server })
+  assert.equal(again.results[1].status, 'unchanged')
+  assert.equal(readFileSync(file, 'utf8'), text, 'running init twice adds nothing')
+
+  // An older note is refreshed in place; text after it survives.
+  writeFileSync(file, text.replace('Before starting a task', 'Old wording') + '\nMore rules.\n')
+  const refreshed = runInit({ home, only: ['claude-code'], run, server })
+  assert.equal(refreshed.results[1].status, 'replaced')
+  const after = readFileSync(file, 'utf8')
+  assert.equal(after.match(/synapse:start/g).length, 1)
+  assert.match(after, /Before starting a task/)
+  assert.match(after, /More rules\.\n$/)
+})
+
+test('init: the CLAUDE.md note is skipped with --no-claude-md, on dry runs and without Claude Code', () => {
+  const home = tempDir()
+  const file = join(home, '.claude', 'CLAUDE.md')
+  const run = () => 'ok'
+
+  const optOut = runInit({ home, only: ['claude-code'], run, server, claudeMd: false })
+  assert.equal(optOut.results.length, 1)
+  assert.equal(existsSync(file), false)
+
+  const dry = runInit({ home, only: ['claude-code'], run, server, dryRun: true })
+  assert.equal(dry.results[1].status, 'would-add')
+  assert.equal(existsSync(file), false)
+
+  const missing = runInit({ home: fakeHome(), platform: 'linux', env: {}, run: noClaude, server })
+  assert.ok(!missing.results.some((result) => result.id === 'claude-md'))
+
+  const fresh = runInit({ home, only: ['claude-code'], run, server })
+  assert.equal(fresh.results[1].status, 'added')
+  assert.ok(readFileSync(file, 'utf8').startsWith('<!-- synapse:start -->'), 'a new file holds only the note')
+  assert.match(formatInit(fresh), /CLAUDE\.md\s+added/)
+})

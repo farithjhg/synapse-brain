@@ -7,6 +7,7 @@
 - **Corrections keep the earlier answer.** Teaching the same question with a new answer, applying a correction or a look-alike merge, resolving a contradiction, and removing a stale or wrong fact now move the old answer to history instead of deleting it. `forget` still deletes, history included.
 - **Answers say how old they are.** `recall` returns `taught` (for example "3 months ago") and up to three earlier answers; the map shows both. Teaching the same answer again counts as confirming it. Memories from earlier versions take the fact's creation time, so old facts may look older than they are.
 - `search` with `history: true` also searches retired facts and earlier answers.
+- **`init` makes Claude Code use its memory.** It adds a short note to `~/.claude/CLAUDE.md` (between `synapse:start` / `synapse:end` markers, with a `.bak`; skip with `--no-claude-md`). Fresh Claude Code sessions checked memory before a task in 2 of 10 tasks without the note and 9 of 10 with it.
 - Fixed: consolidation reset every fact's "last changed" time, so facts never recalled were never flagged as stale.
 
 ## 0.1.1
