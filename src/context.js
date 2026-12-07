@@ -213,10 +213,13 @@ export function review(brain, input = {}) {
   let outcome = {}
   if (action === 'apply') outcome = applyProposal(brain, proposal, input, now)
   else if (proposal.kind === 'stale' && proposal.neuronId && store.getNeuron(proposal.neuronId)) {
-    // Keeping a fact that looked stale refreshes it.
-    store.updateNeuron(proposal.neuronId, { updatedAt: now })
+    // Keeping a fact that looked stale confirms it.
+    store.updateNeuron(proposal.neuronId, { updatedAt: now, taughtAt: now })
     brain.invalidate()
     outcome = { refreshed: proposal.neuronId }
+  } else if (proposal.kind === 'outdated' && proposal.payload?.historyId && store.getHistory(proposal.payload.historyId)) {
+    // Discarding "outdated" says the fact still holds: put it back.
+    outcome = brain.restore(proposal.payload.historyId)
   }
   const decided = store.decideProposal(proposal.id, action === 'apply' ? 'applied' : 'discarded', now)
   brain.emit({ type: 'review', id: proposal.id, kind: proposal.kind, status: decided.status, neuronId: proposal.neuronId })
@@ -234,7 +237,8 @@ function applyProposal(brain, proposal, input, now) {
     case 'correction': {
       const neuron = store.getNeuron(proposal.neuronId)
       if (!neuron) return { note: 'The fact no longer exists.' }
-      const updated = store.updateNeuron(neuron.id, { answer: payload.answer, revisions: neuron.revisions + 1, source: 'reviewed', updatedAt: now })
+      brain._keepEarlierAnswer(neuron, 'corrected', now)
+      const updated = store.updateNeuron(neuron.id, { answer: payload.answer, revisions: neuron.revisions + 1, source: 'reviewed', updatedAt: now, taughtAt: now })
       indexNeuron(store, updated, now)
       brain.invalidate()
       return { updated: neuron.id }
@@ -246,7 +250,8 @@ function applyProposal(brain, proposal, input, now) {
       const drop = store.getNeuron(payload.newId)
       if (!keep || !drop) return { note: 'One of the facts no longer exists.' }
       const aliases = [...new Set([...(keep.aliases ?? []), drop.question])].slice(-8)
-      const updated = store.updateNeuron(keep.id, { answer: drop.answer, aliases, revisions: keep.revisions + 1, updatedAt: now })
+      if (keep.answer !== drop.answer) brain._keepEarlierAnswer(keep, 'corrected', now)
+      const updated = store.updateNeuron(keep.id, { answer: drop.answer, aliases, revisions: keep.revisions + 1, updatedAt: now, taughtAt: now })
       brain.forget(drop.id)
       indexNeuron(store, updated, now)
       brain.invalidate()
@@ -258,15 +263,18 @@ function applyProposal(brain, proposal, input, now) {
         throw new Error(`applying a contradiction needs keep: "${payload.a}" or "${payload.b}"`)
       }
       const removed = keep === payload.a ? payload.b : payload.a
-      brain.forget(removed)
-      return { kept: keep, removed }
+      const entry = brain._retire(removed, { reason: 'contradicted', replacedBy: keep }, now)
+      return { kept: keep, removed, ...(entry ? { historyId: entry.id } : {}) }
     }
     case 'stale':
     case 'flagged': {
       if (!proposal.neuronId || !store.getNeuron(proposal.neuronId)) return { note: 'The fact no longer exists.' }
-      brain.forget(proposal.neuronId)
-      return { removed: proposal.neuronId }
+      const entry = brain._retire(proposal.neuronId, { reason: proposal.kind === 'stale' ? 'stale' : 'wrong', note: proposal.payload?.note ?? '' }, now)
+      return { removed: proposal.neuronId, historyId: entry.id }
     }
+    case 'outdated':
+      // Already out of recall: applying confirms it stays in history.
+      return { confirmed: proposal.neuronId }
     default:
       throw new Error(`unknown proposal kind ${proposal.kind}`)
   }
@@ -293,23 +301,48 @@ export function feedback(brain, input = {}) {
   }
   store.updateNeuron(id, { ...patch, updatedAt: neuron.updatedAt })
   let proposal = null
-  const kind = verdict === 'outdated' ? 'stale' : verdict === 'wrong' ? 'flagged' : null
-  const rule = verdict === 'outdated' ? policy(brain.config, 'staleness') : policy(brain.config, 'wrongFeedback')
-  if (kind && rule === 'review') {
-    proposal = propose(store, {
-      kind,
-      neuronId: id,
-      subject: neuron.question,
-      reason: `An agent marked this fact as ${verdict}${input.note ? `: ${preview(input.note, 200)}` : ''}.`,
-      payload: { note: input.note ?? '' },
-    }, now)
-  } else if (kind && rule === 'apply') {
-    brain.forget(id)
+  let retired = null
+  const counts = store.feedbackCounts().get(id) ?? { helpful: 0, wrong: 0, outdated: 0 }
+  if (verdict === 'outdated') {
+    // An outdated fact must stop answering now, not just weigh less: take it
+    // out of recall, keep it as history, and (by default) let a person undo it.
+    const rule = policy(brain.config, 'staleness')
+    if (rule !== 'discard') {
+      retired = brain._retire(id, { reason: 'outdated', note: input.note ?? '' }, now)
+      if (rule === 'review') {
+        proposal = propose(store, {
+          kind: 'outdated',
+          neuronId: id,
+          subject: neuron.question,
+          reason: `An agent marked this fact as outdated${input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''}. It no longer answers recall. Apply to confirm; discard to restore it.`,
+          payload: { note: input.note ?? '', historyId: retired.id },
+        }, now)
+      }
+    }
+  } else if (verdict === 'wrong') {
+    const rule = policy(brain.config, 'wrongFeedback')
+    if (rule === 'review') {
+      proposal = propose(store, {
+        kind: 'flagged',
+        neuronId: id,
+        subject: neuron.question,
+        reason: `An agent marked this fact as wrong${input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''}.`,
+        payload: { note: input.note ?? '' },
+      }, now)
+    } else if (rule === 'apply') {
+      retired = brain._retire(id, { reason: 'wrong', note: input.note ?? '' }, now)
+    }
   }
   brain.invalidate()
-  const counts = store.feedbackCounts().get(id) ?? { helpful: 0, wrong: 0, outdated: 0 }
   brain.emit({ type: 'feedback', id, verdict })
-  return { id, verdict, feedback: counts, strength: Number(patch.strength.toFixed(3)), proposal }
+  return {
+    id,
+    verdict,
+    feedback: counts,
+    strength: Number(patch.strength.toFixed(3)),
+    proposal,
+    ...(retired ? { retired: true, historyId: retired.id, note: 'Out of recall now; kept as history.' } : {}),
+  }
 }
 
 /** Score multiplier from feedback: facts marked wrong more than helpful rank lower. */
@@ -457,7 +490,7 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
   const staleAfter = Number(brain.config.brain.staleAfterDays ?? 120) * 86_400_000
   if (policy(brain.config, 'staleness') === 'review') {
     for (const neuron of fresh.neurons) {
-      const lastUsed = Math.max(neuron.updatedAt ?? 0, neuron.lastFiredAt ?? 0)
+      const lastUsed = Math.max(neuron.taughtAt ?? neuron.createdAt ?? 0, neuron.lastFiredAt ?? 0)
       if (neuron.hits > 0 || now - lastUsed < staleAfter) continue
       if (store.pendingProposalFor('stale', neuron.id)) continue
       propose(store, { kind: 'stale', neuronId: neuron.id, subject: neuron.question, reason: `Never recalled and unchanged for ${Math.round((now - lastUsed) / 86_400_000)} days.` }, now)

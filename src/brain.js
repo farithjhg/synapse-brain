@@ -37,6 +37,16 @@ import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, valida
 
 const DAY_MS = 86_400_000
 
+/** "today", "3 days", "2 months", "1 year": how long ago, in words. */
+export function ago(then, now = Date.now()) {
+  const days = Math.floor(Math.max(0, now - then) / DAY_MS)
+  if (days < 1) return 'today'
+  const unit = (value, name) => `${value} ${name}${value === 1 ? '' : 's'} ago`
+  if (days < 60) return unit(days, 'day')
+  if (days < 730) return unit(Math.floor(days / 30.44), 'month')
+  return unit(Math.floor(days / 365.25), 'year')
+}
+
 const clamp = (value, min = 0, max = 1) => Math.min(max, Math.max(min, value))
 
 function clean(value, max = 20_000) {
@@ -759,13 +769,18 @@ export class Brain {
         latency,
         createdAt: now,
       })
+      const earlier = this.store.historyOf(best.neuron.id, 3).map((entry) => this._historyView(entry))
+      const answered = this.store.getNeuron(best.neuron.id)
       return {
         known: true,
         source: 'memory',
         answer: best.neuron.answer,
         confidence: Number(best.score.toFixed(3)),
+        // How old the answer is: no rule catches a change nobody wrote down.
+        taught: ago(answered.taughtAt ?? answered.createdAt, now),
         basis,
-        neuron: this._neuronView(this.store.getNeuron(best.neuron.id)),
+        neuron: this._neuronView(answered),
+        ...(earlier.length ? { earlier } : {}),
         matches,
         elapsedMs: latency,
         learned: false,
@@ -987,6 +1002,23 @@ export class Brain {
       createdAt: neuron.createdAt,
       updatedAt: neuron.updatedAt,
       lastFiredAt: neuron.lastFiredAt ?? null,
+      taughtAt: neuron.taughtAt ?? neuron.createdAt,
+      taught: ago(neuron.taughtAt ?? neuron.createdAt),
+    }
+  }
+
+  _historyView(entry) {
+    return {
+      id: entry.id,
+      factId: entry.neuronId,
+      question: entry.question,
+      answer: preview(entry.answer, 400),
+      reason: entry.reason,
+      ...(entry.replacedBy && entry.replacedBy !== entry.neuronId ? { replacedBy: entry.replacedBy } : {}),
+      ...(entry.note ? { note: preview(entry.note, 200) } : {}),
+      taughtAt: entry.taughtAt,
+      retiredAt: entry.retiredAt,
+      retired: ago(entry.retiredAt),
     }
   }
 
@@ -1032,9 +1064,122 @@ export class Brain {
    */
   remember(input) {
     this._syncConfig()
+    // Resolve what this fact replaces before storing it, so a typo in
+    // `replaces` stores nothing.
+    const replaces = input?.replaces != null && String(input.replaces).trim() !== '' ? this._resolve(String(input.replaces).trim()) : null
+    if (input?.replaces != null && String(input.replaces).trim() !== '' && !replaces) {
+      throw new Error(`no fact "${preview(String(input.replaces), 80)}" to replace (give its id or its exact question)`)
+    }
     const result = this._remember(input)
+    if (replaces && replaces.id !== result.id && this.store.getNeuron(replaces.id)) {
+      const entry = this._retire(replaces.id, { reason: 'replaced', replacedBy: result.id })
+      this.invalidate()
+      result.replaced = { id: replaces.id, question: replaces.question, historyId: entry.id }
+    }
     this._kickEmbedding()
     return result
+  }
+
+  // ----------------------------------------------------------------- history
+
+  /**
+   * Take a fact out of recall and keep it readable as history. Links and
+   * entity mentions go with it; restore() brings the fact back.
+   */
+  _retire(id, { reason, replacedBy = null, note = '' }, now = Date.now()) {
+    const neuron = this.store.getNeuron(id)
+    if (!neuron) return null
+    const entry = this.store.addHistory({
+      id: newId('h'),
+      neuronId: neuron.id,
+      question: neuron.question,
+      answer: neuron.answer,
+      reason,
+      replacedBy,
+      note: clean(note, 2000),
+      record: {
+        tags: neuron.tags,
+        aliases: neuron.aliases,
+        importance: neuron.importance,
+        confidence: neuron.confidence,
+        strength: neuron.strength,
+        hits: neuron.hits,
+        revisions: neuron.revisions,
+        source: neuron.source,
+        createdAt: neuron.createdAt,
+      },
+      taughtAt: neuron.taughtAt ?? neuron.createdAt,
+      retiredAt: now,
+    })
+    this.store.deleteNeuron(id)
+    this.store.deleteOrphanEntities()
+    this.invalidate()
+    this.emit({ type: 'retire', id, reason, replacedBy })
+    return entry
+  }
+
+  /** Record an answer that a correction is about to overwrite. */
+  _keepEarlierAnswer(neuron, reason = 'corrected', now = Date.now()) {
+    return this.store.addHistory({
+      id: newId('h'),
+      neuronId: neuron.id,
+      question: neuron.question,
+      answer: neuron.answer,
+      reason,
+      replacedBy: neuron.id,
+      record: { source: neuron.source, revisions: neuron.revisions },
+      taughtAt: neuron.taughtAt ?? neuron.createdAt,
+      retiredAt: now,
+    })
+  }
+
+  /** Earlier answers of a fact and the facts it replaced, newest first. */
+  history(id, limit = 20) {
+    return this.store.historyOf(String(id ?? ''), limit).map((entry) => this._historyView(entry))
+  }
+
+  /** Put a retired fact back into recall, under its old id. */
+  restore(historyId) {
+    const entry = this.store.getHistory(String(historyId ?? ''))
+    if (!entry) throw new Error(`no history entry ${historyId}`)
+    if (entry.reason === 'corrected') throw new Error('an earlier answer cannot be restored on its own; teach it again with remember')
+    if (this.store.getNeuron(entry.neuronId)) throw new Error(`fact ${entry.neuronId} is already in memory`)
+    const key = phraseKey(entry.question)
+    const clash = this._snapshot().neurons.find((neuron) => neuron.phraseKey === key)
+    if (clash) throw new Error(`fact ${clash.id} now answers the same question; forget or correct it first`)
+    const now = Date.now()
+    const record = entry.record ?? {}
+    const vector = embedTokens(tokenize(entry.question), EMBEDDING_DIM)
+    const neuron = {
+      id: entry.neuronId,
+      question: entry.question,
+      normalizedQuestion: normalizeText(entry.question),
+      phraseKey: key,
+      answer: entry.answer,
+      tags: Array.isArray(record.tags) ? record.tags : [],
+      aliases: Array.isArray(record.aliases) ? record.aliases : [],
+      embedding: toBlob(vector),
+      dim: EMBEDDING_DIM,
+      strength: clamp(Number(record.strength ?? 0.55)),
+      importance: clamp(Number(record.importance ?? 0.5)),
+      confidence: clamp(Number(record.confidence ?? 0.6)),
+      hits: Number(record.hits ?? 0),
+      misses: 0,
+      revisions: Number(record.revisions ?? 1),
+      source: record.source ?? 'agent',
+      createdAt: Number(record.createdAt ?? entry.taughtAt),
+      updatedAt: now,
+      lastFiredAt: null,
+      taughtAt: entry.taughtAt,
+    }
+    this.store.insertNeuron(neuron)
+    indexNeuron(this.store, neuron, now)
+    this.store.deleteHistory(entry.id)
+    this.invalidate({ neurons: [neuron.id] })
+    this._linkNeighbours(neuron.id, vector, wordTokens(entry.question), now)
+    this._kickEmbedding()
+    this.emit({ type: 'restore', id: neuron.id })
+    return { restored: neuron.id, neuron: this._neuronView(this.store.getNeuron(neuron.id)) }
   }
 
   // ------------------------------------------------------------ embeddings
@@ -1342,6 +1487,7 @@ export class Brain {
       const strength = sameAnswer
         ? clamp(best.strength + 0.04 * (1 - best.strength))
         : clamp(best.strength + 0.10 * (1 - best.strength))
+      if (!sameAnswer) this._keepEarlierAnswer(this.store.getNeuron(best.id), 'corrected', now)
       const updated = this.store.updateNeuron(best.id, {
         answer: sameAnswer ? best.answer : answer,
         aliases: aliases.slice(-8),
@@ -1353,6 +1499,8 @@ export class Brain {
         // Teaching an LLM-generated fact again from another source confirms it.
         source: best.source === 'llm' && source !== 'llm' ? source : best.source,
         updatedAt: now,
+        // Teaching the same answer again confirms it is still true.
+        taughtAt: now,
       })
       indexNeuron(this.store, updated, now)
       this.invalidate({ neurons: [updated.id] })
@@ -1392,6 +1540,7 @@ export class Brain {
       createdAt: now,
       updatedAt: now,
       lastFiredAt: null,
+      taughtAt: now,
     }
     this.store.insertNeuron(neuron)
     indexNeuron(this.store, neuron, now)
@@ -1418,24 +1567,7 @@ export class Brain {
         if (synapse) links.push({ toId: existing.id, weight: synapse.weight })
       }
     } else {
-      const neighbours = snap.neurons
-        .map((existing) => {
-          const score = 0.55 * hashedDot(vector, existing.vector) + 0.45 * coverage(words, existing.words, snap.idf)
-          return { neuron: existing, score }
-        })
-        .filter((entry) => entry.score >= this.config.brain.linkThreshold)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 5)
-      for (const neighbour of neighbours) {
-        const synapse = this._link(
-          neuron.id,
-          neighbour.neuron.id,
-          'associates',
-          0.2 + 0.55 * neighbour.score,
-          now,
-        )
-        if (synapse) links.push({ toId: neighbour.neuron.id, weight: Number(synapse.weight.toFixed(3)) })
-      }
+      links.push(...this._linkNeighbours(neuron.id, vector, words, now, snap))
     }
 
     this.emit({ type: 'remember', id: neuron.id, created: true, links: links.map((link) => link.toId) })
@@ -1456,6 +1588,25 @@ export class Brain {
   }
 
   // ------------------------------------------------------------------- links
+
+  /** Join a fact to its nearest neighbours by question similarity. */
+  _linkNeighbours(id, vector, words, now, snap = this._snapshot()) {
+    const links = []
+    const neighbours = snap.neurons
+      .filter((existing) => existing.id !== id)
+      .map((existing) => {
+        const score = 0.55 * hashedDot(vector, existing.vector) + 0.45 * coverage(words, existing.words, snap.idf)
+        return { neuron: existing, score }
+      })
+      .filter((entry) => entry.score >= this.config.brain.linkThreshold)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 5)
+    for (const neighbour of neighbours) {
+      const synapse = this._link(id, neighbour.neuron.id, 'associates', 0.2 + 0.55 * neighbour.score, now)
+      if (synapse) links.push({ toId: neighbour.neuron.id, weight: Number(synapse.weight.toFixed(3)) })
+    }
+    return links
+  }
 
   _link(fromId, toId, relation, weight, now) {
     if (!fromId || !toId || fromId === toId) return null
@@ -1558,7 +1709,24 @@ export class Brain {
       })
     }
     results.sort((a, b) => b.score - a.score)
-    return { query, matches: results.slice(0, limited), entities: findEntities(this, query, 6) }
+    const out = { query, matches: results.slice(0, limited), entities: findEntities(this, query, 6) }
+    if (options.history) out.history = this.searchHistory(query, limited)
+    return out
+  }
+
+  /** Retired facts and earlier answers whose words match the query. */
+  searchHistory(queryInput, limit = 10) {
+    const query = clean(queryInput, 4000)
+    if (!query) return []
+    const words = wordTokens(query)
+    const snap = this._snapshot()
+    return this.store
+      .allHistory()
+      .map((entry) => ({ entry, score: Math.max(coverage(words, wordTokens(entry.question), snap.idf), 0.6 * coverage(words, wordTokens(entry.answer), snap.idf)) }))
+      .filter((hit) => hit.score >= 0.12)
+      .sort((a, b) => b.score - a.score || b.entry.retiredAt - a.entry.retiredAt)
+      .slice(0, Math.max(1, Math.min(50, limit)))
+      .map((hit) => ({ ...this._historyView(hit.entry), score: Number(hit.score.toFixed(3)) }))
   }
 
   /** Answer words of a fact, cached on the snapshot entry (rebuilt when the fact changes). */
@@ -1591,7 +1759,7 @@ export class Brain {
       .recentEpisodes(50)
       .filter((episode) => episode.matchedId === id)
       .slice(0, 10)
-    return { ...this._neuronView(neuron), synapses, episodes }
+    return { ...this._neuronView(neuron), synapses, episodes, history: this.history(id, 10) }
   }
 
   episodes(limit = 20) {
@@ -1668,6 +1836,7 @@ export class Brain {
         covered: this.store.coveredNeurons(),
         entities: this.store.countEntities(),
         pendingReviews: this.store.countProposals('pending'),
+        history: this.store.countHistory(),
       },
       strength: {
         average: Number(this.store.averageStrength().toFixed(3)),
@@ -1731,9 +1900,17 @@ export class Brain {
   }
 
   forget(id) {
+    const entry = String(id ?? '').startsWith('h_') ? this.store.getHistory(String(id)) : null
+    if (entry) {
+      this.store.deleteHistory(entry.id)
+      this.emit({ type: 'forget', id: entry.id })
+      return { deleted: true, id: entry.id, history: true }
+    }
     const neuron = this.store.getNeuron(id)
     if (!neuron) return { deleted: false, id }
     const synapses = this.store.synapsesOf(id).length
+    // Forgetting means gone: its earlier answers go too.
+    this.store.deleteHistoryOf(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
     this.invalidate()
@@ -1769,7 +1946,9 @@ export class Brain {
           continue
         }
         if (decayedStrength !== neuron.strength) {
-          this.store.updateNeuron(neuron.id, { strength: decayedStrength })
+          // Decay is not a change to the fact: keep updatedAt, or every fact
+          // looks freshly changed after each dream.
+          this.store.updateNeuron(neuron.id, { strength: decayedStrength, updatedAt: neuron.updatedAt })
           decayed += 1
         }
       }

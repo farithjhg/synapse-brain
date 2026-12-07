@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **Replacing a fact is explicit.** `remember` takes `replaces` (a fact id or exact question): the old fact leaves recall and stays readable as history.
+- **"Outdated" takes a fact out of recall at once.** It used to only lower its weight, so a stale fact kept winning until someone reviewed it. With the default policy the review queue can restore it; the staleness policy `discard` keeps the old behaviour.
+- **Corrections keep the earlier answer.** Teaching the same question with a new answer, applying a correction or a look-alike merge, resolving a contradiction, and removing a stale or wrong fact now move the old answer to history instead of deleting it. `forget` still deletes, history included.
+- **Answers say how old they are.** `recall` returns `taught` (for example "3 months ago") and up to three earlier answers; the map shows both. Teaching the same answer again counts as confirming it. Memories from earlier versions take the fact's creation time, so old facts may look older than they are.
+- `search` with `history: true` also searches retired facts and earlier answers.
+- Fixed: consolidation reset every fact's "last changed" time, so facts never recalled were never flagged as stale.
+
 ## 0.1.1
 
 - Listed in the official MCP Registry as `io.github.farithjhg/synapse-brain` (`server.json`, and `mcpName` in `package.json`).

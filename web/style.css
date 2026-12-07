@@ -876,6 +876,21 @@ body {
   border-color: var(--teal);
 }
 
+.detail-taught {
+  margin: 4px 0 0;
+  font-family: var(--mono);
+  font-size: 10px;
+  color: var(--faint);
+}
+
+.history-row {
+  cursor: default;
+}
+
+.history-row span {
+  white-space: normal;
+}
+
 .detail-sub {
   margin: 14px 0 7px;
   font-family: var(--mono);

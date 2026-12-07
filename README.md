@@ -49,7 +49,8 @@ node src/cli.js init     # connect your apps to this checkout
 
 - **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown", and your AI asks you instead of guessing.
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
-- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. Facts marked wrong fade faster, and contradictions wait in a review queue for you.
+- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. A fact marked outdated stops answering at once, and contradictions wait in a review queue for you.
+- **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
 - **It refuses secrets.** Passwords, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
 - **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
 
@@ -83,10 +84,10 @@ Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on
 
 | Tool | What it does |
 | --- | --- |
-| `recall` | Answer from memory, or say it's uncertain or unknown |
-| `remember` | Store a durable fact; the same question again updates it |
-| `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links |
-| `feedback` | Mark an answer helpful, wrong or outdated |
+| `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown |
+| `remember` | Store a durable fact; the same question again updates it, and `replaces` supersedes another fact |
+| `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
+| `feedback` | Mark an answer helpful, wrong or outdated (outdated takes it out of recall) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
 

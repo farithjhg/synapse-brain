@@ -521,6 +521,7 @@ function renderDetail(neuron) {
 
   card.append(el('p', 'detail-q', neuron.question))
   card.append(el('p', 'detail-a', neuron.answer))
+  if (neuron.taught) card.append(el('p', 'detail-taught', `taught ${neuron.taught}`))
 
   const grid = el('div', 'meta-grid')
   const cells = [
@@ -564,11 +565,25 @@ function renderDetail(neuron) {
     card.append(list)
   }
 
+  if (neuron.history?.length) {
+    // Earlier answers and the facts this one replaced: out of recall, kept for reference.
+    card.append(el('p', 'detail-sub', `history · ${neuron.history.length}`))
+    const list = el('div', 'synapse-list')
+    for (const entry of neuron.history) {
+      const row = el('div', 'synapse-row history-row')
+      row.append(el('b', null, entry.reason))
+      row.append(el('span', null, entry.factId === neuron.id ? entry.answer : `${entry.question} → ${entry.answer}`))
+      row.append(el('em', null, entry.retired))
+      list.append(row)
+    }
+    card.append(list)
+  }
+
   const actions = el('div', 'detail-actions')
   const forget = el('button', 'btn danger', 'Forget')
   forget.type = 'button'
   forget.addEventListener('click', async () => {
-    if (!confirm('Delete this fact and its synapses? This cannot be undone.')) return
+    if (!confirm('Delete this fact, its links and its history? This cannot be undone.')) return
     forget.disabled = true
     try {
       await api(`api/neurons/${encodeURIComponent(neuron.id)}`, { method: 'DELETE' })
@@ -624,6 +639,10 @@ function renderResult(data, query) {
     track.append(fill)
     card.append(track)
     if (data.note) card.append(el('p', 'result-note', data.note))
+    if (data.taught) {
+      const earlier = data.earlier?.[0]
+      card.append(el('p', 'result-note', `Taught ${data.taught}.${earlier ? ` Earlier answer: “${earlier.answer}” (${earlier.reason} ${earlier.retired}).` : ''}`))
+    }
     if (data.provenance) card.append(provenanceView(data.provenance))
     if (data.neuron?.id) card.append(feedbackRow(data.neuron.id, query))
   } else {
@@ -1217,8 +1236,12 @@ const KIND_LABEL = {
   lookalike: 'Look-alike',
   contradiction: 'Contradiction',
   stale: 'Stale',
+  outdated: 'Outdated',
   flagged: 'Flagged wrong',
 }
+
+const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge' }
+const DISCARD_LABEL = { stale: 'Keep', outdated: 'Restore', lookalike: 'Keep both' }
 
 function renderProposals(queue) {
   const list = $('#review')
@@ -1254,16 +1277,17 @@ function renderProposals(queue) {
         actions.append(keep)
       }
     } else {
-      const apply = el('button', 'btn subtle', proposal.kind === 'stale' || proposal.kind === 'flagged' ? 'Remove fact' : proposal.kind === 'lookalike' ? 'Same fact: merge' : 'Apply')
+      const apply = el('button', 'btn subtle', APPLY_LABEL[proposal.kind] ?? 'Apply')
       apply.type = 'button'
       apply.addEventListener('click', () => decide('apply'))
       actions.append(apply)
     }
-    const discard = el('button', 'btn ghost', proposal.kind === 'lookalike' ? 'Keep both' : proposal.kind === 'stale' ? 'Keep' : 'Discard')
+    const discard = el('button', 'btn ghost', DISCARD_LABEL[proposal.kind] ?? 'Discard')
     discard.type = 'button'
     discard.addEventListener('click', () => decide('discard'))
     actions.append(discard)
-    if (proposal.neuronId) {
+    // An outdated fact is already out of the map; its review card says what it was.
+    if (proposal.neuronId && proposal.kind !== 'outdated') {
       const look = el('button', 'btn ghost', 'Show')
       look.type = 'button'
       look.addEventListener('click', () => (state.nodes.has(proposal.neuronId) ? openDetail(proposal.neuronId) : enterExplore(proposal.neuronId)))

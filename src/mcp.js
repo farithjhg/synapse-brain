@@ -26,10 +26,13 @@ When to recall:
 
 What to remember (call remember with a self-contained question and a complete answer):
 - Durable facts: the user's preferences and how they like to work, project conventions and setup, decisions and their reasons, people and roles, recurring problems and their fixes.
-- When the user corrects something, remember the corrected answer with the same question; it replaces the old one.
+- When the user corrects something, remember the corrected answer with the same question; it replaces the old one, which stays as history.
+- When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
 
-After using a recalled fact, call feedback with its id: helpful, wrong or outdated. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
+
+After using a recalled fact, call feedback with its id: helpful, wrong or outdated. outdated takes it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
 
 const textResult = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -46,7 +49,7 @@ const TOOLS = [
     name: 'recall',
     title: 'Recall a fact',
     description:
-      'Ask the user\'s memory a question. Returns a stored answer only when one fact clearly matches (source "memory"); says "uncertain" when several facts are close; otherwise reports that memory does not know. Call it before answering anything the user may have told you before.',
+      'Ask the user\'s memory a question. Returns a stored answer only when one fact clearly matches (source "memory"), with how long ago it was taught and any earlier answers; says "uncertain" when several facts are close; otherwise reports that memory does not know. Call it before answering anything the user may have told you before.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -66,7 +69,7 @@ const TOOLS = [
     name: 'remember',
     title: 'Teach a fact',
     description:
-      'Store a durable fact as a self-contained question and its complete answer, e.g. question "Which package manager does the user prefer?", answer "pnpm, never npm or yarn." The same question again updates the fact instead of duplicating it. Secrets (passwords, keys, tokens, card numbers) are refused.',
+      'Store a durable fact as a self-contained question and its complete answer, e.g. question "Which package manager does the user prefer?", answer "pnpm, never npm or yarn." The same question again updates the fact instead of duplicating it, keeping the old answer as history. To supersede a different fact, pass replaces. Secrets (passwords, keys, tokens, card numbers) are refused.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -85,6 +88,10 @@ const TOOLS = [
           items: { type: 'string' },
           description: 'Alternative phrasings of the question, e.g. an acronym and its expansion.',
         },
+        replaces: {
+          type: 'string',
+          description: 'Fact id (n_...) or exact question this fact supersedes. The old fact leaves recall and stays readable as history.',
+        },
       },
       required: ['question', 'answer'],
       additionalProperties: false,
@@ -102,6 +109,7 @@ const TOOLS = [
         query: { type: 'string', description: 'Text to search for.' },
         limit: { type: 'number', description: 'Maximum matches (default 10).' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Only facts with at least one of these tags.' },
+        history: { type: 'boolean', description: 'Also search retired facts and earlier answers (default false).' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -166,7 +174,7 @@ const TOOLS = [
     name: 'review',
     title: 'Review held changes',
     description:
-      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale or flagged facts); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right.',
+      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale, outdated or flagged facts); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated fact restores it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -184,7 +192,7 @@ const TOOLS = [
     name: 'feedback',
     title: 'Rate a recalled fact',
     description:
-      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated queues it as stale.',
+      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated takes it out of recall at once and keeps it as history (a person can restore it from review).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -201,10 +209,10 @@ const TOOLS = [
   {
     name: 'forget',
     title: 'Forget a fact',
-    description: 'Permanently delete a neuron and its synapses.',
+    description: 'Permanently delete a fact with its synapses and history, or one history entry (h_...).',
     inputSchema: {
       type: 'object',
-      properties: { id: { type: 'string', description: 'Neuron id (n_...).' } },
+      properties: { id: { type: 'string', description: 'Fact id (n_...) or history entry id (h_...).' } },
       required: ['id'],
       additionalProperties: false,
     },
@@ -219,7 +227,7 @@ async function callTool(name, args, brain) {
     case 'remember':
       return brain.remember(args)
     case 'search':
-      return brain.search(args.query, { limit: args.limit, tags: args.tags })
+      return brain.search(args.query, { limit: args.limit, tags: args.tags, history: args.history === true })
     case 'relate':
       return brain.relate(args)
     case 'stats':
