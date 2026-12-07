@@ -26,7 +26,8 @@ CREATE TABLE IF NOT EXISTS neurons (
   source              TEXT NOT NULL DEFAULT 'agent',
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
-  last_fired_at       INTEGER
+  last_fired_at       INTEGER,
+  taught_at           INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS idx_neurons_phrase ON neurons(phrase_key);
@@ -104,6 +105,23 @@ CREATE TABLE IF NOT EXISTS feedback (
 );
 
 CREATE INDEX IF NOT EXISTS idx_feedback_neuron ON feedback(neuron_id);
+
+-- Earlier answers and retired facts: out of recall, still readable.
+CREATE TABLE IF NOT EXISTS history (
+  id          TEXT PRIMARY KEY,
+  neuron_id   TEXT NOT NULL,
+  question    TEXT NOT NULL,
+  answer      TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  replaced_by TEXT,
+  note        TEXT NOT NULL DEFAULT '',
+  record      TEXT NOT NULL DEFAULT '{}',
+  taught_at   INTEGER NOT NULL,
+  retired_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_history_neuron ON history(neuron_id);
+CREATE INDEX IF NOT EXISTS idx_history_replaced ON history(replaced_by);
 
 -- Semantic embeddings from the configured model (optional).
 CREATE TABLE IF NOT EXISTS vectors (
@@ -183,8 +201,23 @@ function mapNeuron(row) {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     lastFiredAt: row.last_fired_at,
+    taughtAt: row.taught_at ?? row.created_at,
   }
 }
+
+const mapHistory = (row) =>
+  row && {
+    id: row.id,
+    neuronId: row.neuron_id,
+    question: row.question,
+    answer: row.answer,
+    reason: row.reason,
+    replacedBy: row.replaced_by ?? null,
+    note: row.note,
+    record: json(row.record, {}),
+    taughtAt: row.taught_at,
+    retiredAt: row.retired_at,
+  }
 
 function mapSynapse(row) {
   if (!row) return null
@@ -222,20 +255,21 @@ export class Store {
     this.db.exec('PRAGMA foreign_keys = ON;')
     this.db.exec('PRAGMA busy_timeout = 5000;')
     this.db.exec(SCHEMA)
+    this._migrate()
     this.statements = {
       insertNeuron: this.db.prepare(`
         INSERT INTO neurons (
           id, question, normalized_question, phrase_key, answer, tags, aliases, embedding, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, updated_at, last_fired_at, taught_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
       getNeuron: this.db.prepare('SELECT * FROM neurons WHERE id = ?'),
       // Everything but the hashed-vector blob, which is rebuilt from the question.
       allNeurons: this.db.prepare(`
         SELECT id, question, normalized_question, phrase_key, answer, tags, aliases, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at
+          created_at, updated_at, last_fired_at, taught_at
         FROM neurons
       `),
       countNeurons: this.db.prepare('SELECT COUNT(*) AS n FROM neurons'),
@@ -276,13 +310,36 @@ export class Store {
           tags = ?, aliases = ?, embedding = ?, dim = ?,
           strength = ?, importance = ?, confidence = ?,
           hits = ?, misses = ?, revisions = ?, source = ?,
-          updated_at = ?, last_fired_at = ?
+          updated_at = ?, last_fired_at = ?, taught_at = ?
         WHERE id = ?
       `),
       touchSynapse: this.db.prepare(
         'UPDATE synapses SET weight = ?, co_activations = ?, updated_at = ? WHERE id = ?',
       ),
       deleteSynapse: this.db.prepare('DELETE FROM synapses WHERE id = ?'),
+      addHistory: this.db.prepare(`
+        INSERT INTO history (id, neuron_id, question, answer, reason, replaced_by, note, record, taught_at, retired_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `),
+      getHistory: this.db.prepare('SELECT * FROM history WHERE id = ?'),
+      historyOf: this.db.prepare(
+        'SELECT * FROM history WHERE neuron_id = ? OR replaced_by = ? ORDER BY retired_at DESC LIMIT ?',
+      ),
+      deleteHistory: this.db.prepare('DELETE FROM history WHERE id = ?'),
+      deleteHistoryOf: this.db.prepare('DELETE FROM history WHERE neuron_id = ?'),
+      countHistory: this.db.prepare('SELECT COUNT(*) AS n FROM history'),
+      allHistory: this.db.prepare('SELECT * FROM history ORDER BY retired_at DESC LIMIT ?'),
+    }
+  }
+
+  /** Bring a memory made by an older version up to the current schema. */
+  _migrate() {
+    const columns = new Set(this.db.prepare('PRAGMA table_info(neurons)').all().map((column) => column.name))
+    if (!columns.has('taught_at')) {
+      this.db.exec('ALTER TABLE neurons ADD COLUMN taught_at INTEGER')
+      // When an answer was last taught was not recorded before; creation time
+      // is the closest honest value (it can only make a fact look older).
+      this.db.exec('UPDATE neurons SET taught_at = created_at WHERE taught_at IS NULL')
     }
   }
 
@@ -324,6 +381,7 @@ export class Store {
       neuron.createdAt,
       neuron.updatedAt,
       neuron.lastFiredAt ?? null,
+      neuron.taughtAt ?? neuron.createdAt,
     )
     return neuron
   }
@@ -366,9 +424,51 @@ export class Store {
       next.source,
       next.updatedAt,
       next.lastFiredAt ?? null,
+      next.taughtAt ?? next.createdAt,
       id,
     )
     return this.getNeuron(id)
+  }
+
+  addHistory(entry) {
+    this.statements.addHistory.run(
+      entry.id,
+      entry.neuronId,
+      entry.question,
+      entry.answer,
+      entry.reason,
+      entry.replacedBy ?? null,
+      entry.note ?? '',
+      JSON.stringify(entry.record ?? {}),
+      entry.taughtAt,
+      entry.retiredAt,
+    )
+    return entry
+  }
+
+  getHistory(id) {
+    return mapHistory(this.statements.getHistory.get(id))
+  }
+
+  /** Earlier answers of a fact, and facts it replaced; newest first. */
+  historyOf(neuronId, limit = 20) {
+    return this.statements.historyOf.all(neuronId, neuronId, limit).map(mapHistory)
+  }
+
+  allHistory(limit = 5000) {
+    return this.statements.allHistory.all(limit).map(mapHistory)
+  }
+
+  deleteHistory(id) {
+    return this.statements.deleteHistory.run(id).changes
+  }
+
+  deleteHistoryOf(neuronId) {
+    return this.statements.deleteHistoryOf.run(neuronId).changes
+  }
+
+  countHistory() {
+    return this.statements.countHistory.get().n
   }
 
   allSynapses() {
