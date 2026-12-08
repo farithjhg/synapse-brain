@@ -118,7 +118,7 @@ const END = '<!-- synapse:end -->'
  * The note `init` keeps in Claude Code's user CLAUDE.md. Measured on fresh
  * Claude Code sessions with project conventions stored only in Synapse: with
  * the MCP server alone they consulted memory in 2 of 10 tasks; with this
- * note, in 10 of 10.
+ * note, in 9 of 10.
  */
 export function memoryNote(name = 'synapse') {
   return [

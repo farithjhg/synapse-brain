@@ -62,7 +62,7 @@ Measured on [ABCD](https://github.com/asappresearch/abcd), a public customer-sup
 
 | Recall mode | Answers | Right when it answers | Right procedure first |
 | --- | --- | --- | --- |
-| Keywords only | 24% | 53% | 39% |
+| Keywords only | 6% | 77% | 52% |
 | With local embeddings (Ollama + EmbeddingGemma) | 57% | **86%** | 67% |
 
 **Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row).

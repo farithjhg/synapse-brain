@@ -264,3 +264,23 @@ test('search finds facts by words that appear only in the answer', async () => {
   assert.equal(found.matches[0]?.question, 'What does Synapse do?')
   assert.equal(found.matches.length, 1)
 })
+
+test('a well-used link never makes a sibling fact answer for an exact match', async () => {
+  // Same-shaped questions about different dishes get linked, and recalls strengthen the links. Spreading
+  // activation once lifted the most-used fact to the score of the exact match (and capped that match at 0.98),
+  // so after 250 recalls "¿Qué es el Guatita?" was answered, at 0.98, as the Encebollado.
+  const { brain } = testBrain(tempDir())
+  const dishes = ['Encebollado', 'Guatita', 'Ceviche', 'Llapingachos', 'Bolón']
+  for (const d of dishes) {
+    brain.remember({ question: `What is the ${d}?`, answer: `${d} is a dish from Ecuador.` })
+    brain.remember({ question: `¿Qué es el ${d}?`, answer: `El ${d} es un plato de Ecuador.` })
+  }
+  const asks = [...dishes.map((d) => `Tell me about the ${d}`), ...dishes.map((d) => `¿Qué es el ${d}?`), 'Do you have parking?']
+  for (let i = 0; i < 250; i++) await brain.recall(asks[(i * 7 + (i % 3)) % asks.length])
+  const results = []
+  for (const d of dishes) results.push(await brain.recall(`¿Qué es el ${d}?`))
+  assert.deepEqual(results.map((r) => r.answer), dishes.map((d) => `El ${d} es un plato de Ecuador.`))
+  // An exact match keeps its full score: spreading never lowers one.
+  assert.deepEqual(results.map((r) => r.confidence), dishes.map(() => 1))
+  brain.close()
+})
