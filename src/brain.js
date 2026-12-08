@@ -693,8 +693,13 @@ export class Brain {
         const previous = scores.get(edge.other) ?? 0
         if (!shown.has(edge.other) || spread > shown.get(edge.other).spread) shown.set(edge.other, { from: seedId, relation: edge.synapse.relation, spread })
         const boosted = previous + spreadGain * spread * (1 - Math.min(0.9, previous))
-        if (boosted > previous) {
-          scores.set(edge.other, clamp(boosted, 0, 0.98))
+        // Spreading surfaces a related fact; it never lowers a score (an exact
+        // match stays at 1), and never lifts a neighbour to the score of the
+        // seed it spreads from: once a well-used link is strong, "What is the
+        // Guatita?" must not tie with, and then answer as, "What is the Encebollado?".
+        const lifted = Math.max(previous, Math.min(boosted, 0.98, seedScore * 0.97))
+        if (lifted > previous) {
+          scores.set(edge.other, lifted)
           const best = spreadFrom.get(edge.other)
           if (!best || spread > best.spread) spreadFrom.set(edge.other, { from: seedId, relation: edge.synapse.relation, weight: edge.weight, spread })
         }
