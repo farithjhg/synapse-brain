@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: a well-used fact could answer for its look-alikes.** In keyword recall, spreading activation capped every score at 0.98, the exact match included, and lifted linked facts up to that cap. Once recalls had strengthened the links between same-shaped questions ("¿Qué es el Guatita?", "¿Qué es el Encebollado?"), the most-used fact tied with the exact match and was returned for it, at 0.98. Spreading now never lowers a score and never lifts a fact to the score of the fact it spreads from. On ABCD (keywords only), recall answers less often (6% of questions, was 24%) and is right far more often when it does (77%, was 53%); the right procedure is ranked first for 52% (was 41%). Recall with embeddings does not spread and is unchanged.
+- `scripts/metrics.sql` / `scripts/metrics.sh`: hit rate per day and week, latency, questions still unknown, most and least used facts, read from a memory with DuckDB (read-only, safe while Synapse runs; DuckDB is not a dependency).
+
 ## 0.2.0
 
 **Upgrading from 0.1.x:** your memory is migrated automatically the first time 0.2.0 opens it. One behaviour changes: an agent marking a fact "outdated" now takes it out of recall at once (restore it from the review queue). To keep the old weight-only behaviour, set the staleness policy to "Only lower their weight" in Config & security.
