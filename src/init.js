@@ -29,6 +29,7 @@ export function knownClients({ home = homedir(), platform = process.platform, en
         ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude')
         : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude')
   const copilotDir = env.COPILOT_HOME || join(home, '.copilot')
+  const codexDir = env.CODEX_HOME || join(home, '.codex')
   const vscodeDir =
     platform === 'darwin'
       ? join(home, 'Library', 'Application Support', 'Code')
@@ -58,6 +59,15 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       file: join(copilotDir, 'mcp-config.json'),
       entry: (server) => ({ type: 'stdio', ...server, tools: ['*'] }),
       note: { label: 'Copilot note', file: join(copilotDir, 'copilot-instructions.md'), tools: 'plain' },
+    },
+    {
+      // Codex CLI and its IDE extension share ~/.codex/config.toml (or $CODEX_HOME).
+      id: 'codex',
+      name: 'Codex',
+      kind: 'toml',
+      dir: codexDir,
+      file: join(codexDir, 'config.toml'),
+      note: { label: 'Codex AGENTS.md', file: join(codexDir, 'AGENTS.md'), tools: 'plain' },
     },
     {
       id: 'kiro',
@@ -115,6 +125,47 @@ function setupJson(client, name, base, { dryRun, force }) {
   writeFileSync(temp, `${JSON.stringify(file, null, 2)}\n`)
   renameSync(temp, client.file)
   return { status: existing ? 'replaced' : 'added', detail: client.file }
+}
+
+/** A TOML basic string; JSON's escapes are valid TOML. */
+const tomlString = (value) => JSON.stringify(String(value))
+
+/**
+ * Codex keeps MCP servers as `[mcp_servers.<name>]` tables in config.toml.
+ * Only Synapse's own table is read or written; the rest of the file is kept
+ * as it is, comments included.
+ */
+function setupToml(client, name, server, { dryRun, force }) {
+  const text = existsSync(client.file) ? readFileSync(client.file, 'utf8') : ''
+  const lines = text.split(/\r?\n/)
+  const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\.(?:${name}|"${name}")\\s*\\]\\s*(#.*)?$`)
+  const start = lines.findIndex((line) => header.test(line))
+  const table = [`[mcp_servers.${name}]`, `command = ${tomlString(server.command)}`, `args = [${server.args.map(tomlString).join(', ')}]`]
+  let next
+  let replaced = false
+  if (start === -1) {
+    next = `${text}${text && !text.endsWith('\n') ? '\n' : ''}${text ? '\n' : ''}${table.join('\n')}\n`
+  } else {
+    let end = start + 1
+    while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1
+    const value = (key) => {
+      const line = lines.slice(start + 1, end).find((entry) => new RegExp(`^\\s*${key}\\s*=`).test(entry))
+      try {
+        return line ? JSON.parse(line.slice(line.indexOf('=') + 1).trim()) : undefined
+      } catch {
+        return undefined
+      }
+    }
+    if (sameServer({ command: value('command'), args: value('args') }, server)) return { status: 'unchanged', detail: client.file }
+    if (!force) return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
+    // Keep a blank line that separated this table from the next one.
+    while (end > start + 1 && lines[end - 1].trim() === '') end -= 1
+    next = [...lines.slice(0, start), ...table, ...lines.slice(end)].join('\n')
+    replaced = true
+  }
+  if (dryRun) return { status: 'would-add', detail: client.file }
+  writeKeepingBackup(client.file, next)
+  return { status: replaced ? 'replaced' : 'added', detail: client.file }
 }
 
 function setupClaudeCode(client, name, server, { dryRun, force, run }) {
@@ -238,7 +289,9 @@ export function runInit(options = {}) {
         ? detected
           ? setupClaudeCode(client, name, server, { dryRun, force, run })
           : { status: dryRun ? 'would-add' : 'not-found', detail: `claude ${['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args].join(' ')}` }
-        : setupJson(client, name, server, { dryRun, force })
+        : client.kind === 'toml'
+          ? setupToml(client, name, server, { dryRun, force })
+          : setupJson(client, name, server, { dryRun, force })
     results.push({ id: client.id, name: client.name, ...result })
     // Agents rarely reach for memory on their own; a note in their user
     // instructions fixes that. Only where Synapse is actually set up.
