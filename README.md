@@ -31,9 +31,9 @@ To run your own server for friends or a team, see [docs/DEPLOY.md](docs/DEPLOY.m
 npx synapse-brain init
 ```
 
-It finds Claude Code, Claude Desktop, Cursor and Windsurf, and adds Synapse to each. It keeps your other servers and saves a `.bak` of every file it touches. Restart the app and tell your assistant something worth remembering.
+It finds Claude Code, Claude Desktop, Cursor, Windsurf, GitHub Copilot (VS Code and the Copilot CLI, through `~/.copilot/mcp-config.json`) and Kiro, and adds Synapse to each. It keeps your other servers and saves a `.bak` of every file it touches. Restart the app and tell your assistant something worth remembering.
 
-For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. The note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip it with `--no-claude-md`.
+For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. Copilot gets the same note in `~/.copilot/copilot-instructions.md`, and Kiro in an always-included steering file, `~/.kiro/steering/synapse.md`. Each note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip them with `--no-claude-md`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
