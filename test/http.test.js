@@ -106,6 +106,14 @@ test('the API refuses other websites, rebinding hosts and form posts', async () 
     const crossSite = await rawRequest(port, { headers: { 'sec-fetch-site': 'cross-site' } })
     assert.equal(crossSite.status, 403)
 
+    // A link to the dashboard clicked in a chat or a doc opens it; the API stays closed to such visits, and so does a frame.
+    const visit = { 'sec-fetch-site': 'cross-site', 'sec-fetch-mode': 'navigate', 'sec-fetch-dest': 'document' }
+    const page = await rawRequest(port, { path: '/', headers: visit })
+    assert.equal(page.status, 200)
+    assert.match(page.headers['content-type'], /text\/html/)
+    assert.equal((await rawRequest(port, { path: '/api/stats', headers: visit })).status, 403)
+    assert.equal((await rawRequest(port, { path: '/', headers: { ...visit, 'sec-fetch-dest': 'iframe' } })).status, 403)
+
     const form = await rawRequest(port, {
       method: 'POST',
       path: '/api/remember',

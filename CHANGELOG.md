@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fixed: the dashboard refused to open from a link.** Clicking http://127.0.0.1:4319 in a chat, a doc or another site answered `{"error":"cross-site requests are not allowed"}`. A top-level visit to a page now loads; the API still refuses other sites, and no other site can show the dashboard in a frame.
+
 ## 0.2.1
 
 **Upgrade if you recall without embeddings** (no Ollama): a fact used often could answer, at 0.98, for a look-alike question. Nothing to migrate.
