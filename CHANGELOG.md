@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.3
 
 - **`init` sets up GitHub Copilot and Kiro.** Copilot (in VS Code and the CLI) gets Synapse in `~/.copilot/mcp-config.json` (or `$COPILOT_HOME`) and the memory note in `~/.copilot/copilot-instructions.md`; it is found through `~/.copilot` or a VS Code install. Kiro gets Synapse in `~/.kiro/settings/mcp.json` and the note in an always-included steering file, `~/.kiro/steering/synapse.md`. `--client copilot|kiro` picks them; `--no-claude-md` now skips every note.
 
