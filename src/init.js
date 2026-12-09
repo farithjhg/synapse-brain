@@ -28,6 +28,14 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       : platform === 'win32'
         ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude')
         : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude')
+  const copilotDir = env.COPILOT_HOME || join(home, '.copilot')
+  const codexDir = env.CODEX_HOME || join(home, '.codex')
+  const vscodeDir =
+    platform === 'darwin'
+      ? join(home, 'Library', 'Application Support', 'Code')
+      : platform === 'win32'
+        ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Code')
+        : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Code')
   return [
     {
       id: 'claude-code',
@@ -40,6 +48,36 @@ export function knownClients({ home = homedir(), platform = process.platform, en
     { id: 'claude-desktop', name: 'Claude Desktop', kind: 'json', dir: desktopDir, file: join(desktopDir, 'claude_desktop_config.json') },
     { id: 'cursor', name: 'Cursor', kind: 'json', dir: join(home, '.cursor'), file: join(home, '.cursor', 'mcp.json') },
     { id: 'windsurf', name: 'Windsurf', kind: 'json', dir: join(home, '.codeium', 'windsurf'), file: join(home, '.codeium', 'windsurf', 'mcp_config.json') },
+    {
+      // Copilot in VS Code and the Copilot CLI read one user file, ~/.copilot/mcp-config.json
+      // (VS Code's profile mcp.json is the deprecated editor-managed format).
+      id: 'copilot',
+      name: 'GitHub Copilot',
+      kind: 'json',
+      dir: copilotDir,
+      detect: [copilotDir, vscodeDir],
+      file: join(copilotDir, 'mcp-config.json'),
+      entry: (server) => ({ type: 'stdio', ...server, tools: ['*'] }),
+      note: { label: 'Copilot note', file: join(copilotDir, 'copilot-instructions.md'), tools: 'plain' },
+    },
+    {
+      // Codex CLI and its IDE extension share ~/.codex/config.toml (or $CODEX_HOME).
+      id: 'codex',
+      name: 'Codex',
+      kind: 'toml',
+      dir: codexDir,
+      file: join(codexDir, 'config.toml'),
+      note: { label: 'Codex AGENTS.md', file: join(codexDir, 'AGENTS.md'), tools: 'plain' },
+    },
+    {
+      id: 'kiro',
+      name: 'Kiro',
+      kind: 'json',
+      dir: join(home, '.kiro'),
+      file: join(home, '.kiro', 'settings', 'mcp.json'),
+      // A global steering file, always included; Synapse owns the whole file.
+      note: { label: 'Kiro steering', file: join(home, '.kiro', 'steering', 'synapse.md'), tools: 'plain', frontMatter: 'inclusion: always' },
+    },
   ]
 }
 
@@ -62,7 +100,8 @@ function sameServer(a, b) {
   return a && b && a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? [])
 }
 
-function setupJson(client, name, server, { dryRun, force }) {
+function setupJson(client, name, base, { dryRun, force }) {
+  const server = client.entry ? client.entry(base) : base
   let file = {}
   if (existsSync(client.file)) {
     const text = readFileSync(client.file, 'utf8')
@@ -86,6 +125,47 @@ function setupJson(client, name, server, { dryRun, force }) {
   writeFileSync(temp, `${JSON.stringify(file, null, 2)}\n`)
   renameSync(temp, client.file)
   return { status: existing ? 'replaced' : 'added', detail: client.file }
+}
+
+/** A TOML basic string; JSON's escapes are valid TOML. */
+const tomlString = (value) => JSON.stringify(String(value))
+
+/**
+ * Codex keeps MCP servers as `[mcp_servers.<name>]` tables in config.toml.
+ * Only Synapse's own table is read or written; the rest of the file is kept
+ * as it is, comments included.
+ */
+function setupToml(client, name, server, { dryRun, force }) {
+  const text = existsSync(client.file) ? readFileSync(client.file, 'utf8') : ''
+  const lines = text.split(/\r?\n/)
+  const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\.(?:${name}|"${name}")\\s*\\]\\s*(#.*)?$`)
+  const start = lines.findIndex((line) => header.test(line))
+  const table = [`[mcp_servers.${name}]`, `command = ${tomlString(server.command)}`, `args = [${server.args.map(tomlString).join(', ')}]`]
+  let next
+  let replaced = false
+  if (start === -1) {
+    next = `${text}${text && !text.endsWith('\n') ? '\n' : ''}${text ? '\n' : ''}${table.join('\n')}\n`
+  } else {
+    let end = start + 1
+    while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1
+    const value = (key) => {
+      const line = lines.slice(start + 1, end).find((entry) => new RegExp(`^\\s*${key}\\s*=`).test(entry))
+      try {
+        return line ? JSON.parse(line.slice(line.indexOf('=') + 1).trim()) : undefined
+      } catch {
+        return undefined
+      }
+    }
+    if (sameServer({ command: value('command'), args: value('args') }, server)) return { status: 'unchanged', detail: client.file }
+    if (!force) return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
+    // Keep a blank line that separated this table from the next one.
+    while (end > start + 1 && lines[end - 1].trim() === '') end -= 1
+    next = [...lines.slice(0, start), ...table, ...lines.slice(end)].join('\n')
+    replaced = true
+  }
+  if (dryRun) return { status: 'would-add', detail: client.file }
+  writeKeepingBackup(client.file, next)
+  return { status: replaced ? 'replaced' : 'added', detail: client.file }
 }
 
 function setupClaudeCode(client, name, server, { dryRun, force, run }) {
@@ -120,20 +200,34 @@ const END = '<!-- synapse:end -->'
  * the MCP server alone they consulted memory in 2 of 10 tasks; with this
  * note, in 9 of 10.
  */
-export function memoryNote(name = 'synapse') {
+export function memoryNote(name = 'synapse', { tools = 'claude-code' } = {}) {
+  const tool = (verb) => (tools === 'claude-code' ? `mcp__${name}__${verb}` : verb)
+  const where = tools === 'claude-code' ? 'MCP tools' : `the tools of the \`${name}\` MCP server:`
   return [
     START,
     '## Memory',
     '',
-    `Your long-term memory is Synapse (MCP tools \`mcp__${name}__recall\` and \`mcp__${name}__search\`). Before starting a task, recall the user's preferences and the project's conventions, decisions and people that apply to it. When you learn a durable fact, \`mcp__${name}__remember\` it.`,
+    `Your long-term memory is Synapse (${where} \`${tool('recall')}\` and \`${tool('search')}\`). Before starting a task, recall the user's preferences and the project's conventions, decisions and people that apply to it. When you learn a durable fact, \`${tool('remember')}\` it.`,
     END,
   ].join('\n')
 }
 
-/** Add or refresh Synapse's note in ~/.claude/CLAUDE.md, leaving the rest of the file alone. */
-export function setupClaudeMd({ home = homedir(), name = 'synapse', dryRun = false } = {}) {
-  const file = join(home, '.claude', 'CLAUDE.md')
-  const note = memoryNote(name)
+/** Write `next` to `file` atomically, keeping a .bak of what was there. */
+function writeKeepingBackup(file, next) {
+  mkdirSync(dirname(file), { recursive: true })
+  if (existsSync(file)) copyFileSync(file, `${file}.bak`)
+  const temp = `${file}.${process.pid}.tmp`
+  writeFileSync(temp, next)
+  renameSync(temp, file)
+}
+
+/**
+ * Add or refresh Synapse's note in an app's instructions file, between its
+ * markers, leaving the rest of the file alone. With frontMatter (Kiro), a new
+ * file starts with it.
+ */
+export function setupNote({ file, name = 'synapse', tools = 'claude-code', frontMatter = null, dryRun = false }) {
+  const note = memoryNote(name, { tools })
   const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
   const start = text.indexOf(START)
   const end = text.indexOf(END, start)
@@ -141,16 +235,19 @@ export function setupClaudeMd({ home = homedir(), name = 'synapse', dryRun = fal
   if (start !== -1 && end !== -1) {
     if (text.slice(start, end + END.length) === note) return { status: 'unchanged', detail: file }
     next = `${text.slice(0, start)}${note}${text.slice(end + END.length)}`
+  } else if (!text && frontMatter) {
+    next = `---\n${frontMatter}\n---\n\n${note}\n`
   } else {
     next = `${text}${text && !text.endsWith('\n') ? '\n' : ''}${text ? '\n' : ''}${note}\n`
   }
   if (dryRun) return { status: 'would-add', detail: file }
-  mkdirSync(dirname(file), { recursive: true })
-  if (existsSync(file)) copyFileSync(file, `${file}.bak`)
-  const temp = `${file}.${process.pid}.tmp`
-  writeFileSync(temp, next)
-  renameSync(temp, file)
+  writeKeepingBackup(file, next)
   return { status: start !== -1 ? 'replaced' : 'added', detail: file }
+}
+
+/** Add or refresh Synapse's note in ~/.claude/CLAUDE.md, leaving the rest of the file alone. */
+export function setupClaudeMd({ home = homedir(), name = 'synapse', dryRun = false } = {}) {
+  return setupNote({ file: join(home, '.claude', 'CLAUDE.md'), name, dryRun })
 }
 
 /**
@@ -181,7 +278,7 @@ export function runInit(options = {}) {
       if (found) client.bin = found
       detected = Boolean(found)
     } else {
-      detected = existsSync(client.dir)
+      detected = (client.detect ?? [client.dir]).some((dir) => existsSync(dir))
     }
     if (!detected && !all && !only.length) {
       results.push({ id: client.id, name: client.name, status: 'not-found' })
@@ -192,13 +289,19 @@ export function runInit(options = {}) {
         ? detected
           ? setupClaudeCode(client, name, server, { dryRun, force, run })
           : { status: dryRun ? 'would-add' : 'not-found', detail: `claude ${['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args].join(' ')}` }
-        : setupJson(client, name, server, { dryRun, force })
+        : client.kind === 'toml'
+          ? setupToml(client, name, server, { dryRun, force })
+          : setupJson(client, name, server, { dryRun, force })
     results.push({ id: client.id, name: client.name, ...result })
-    // Claude Code rarely reaches for memory on its own; a note in its user
-    // CLAUDE.md fixes that. Only where Synapse is actually set up.
+    // Agents rarely reach for memory on their own; a note in their user
+    // instructions fixes that. Only where Synapse is actually set up.
     const ready = ['added', 'replaced', 'unchanged', 'would-add'].includes(result.status)
-    if (client.id === 'claude-code' && claudeMd && detected && ready) {
-      results.push({ id: 'claude-md', name: 'CLAUDE.md', ...setupClaudeMd({ home: options.home, name, dryRun }) })
+    if (claudeMd && detected && ready) {
+      if (client.id === 'claude-code') {
+        results.push({ id: 'claude-md', name: 'CLAUDE.md', ...setupClaudeMd({ home: options.home, name, dryRun }) })
+      } else if (client.note) {
+        results.push({ id: `${client.id}-note`, name: client.note.label, ...setupNote({ file: client.note.file, tools: client.note.tools, frontMatter: client.note.frontMatter, name, dryRun }) })
+      }
     }
   }
   return { server, results }
@@ -225,7 +328,7 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   lines.push('')
   if (changed) lines.push('Next: restart those apps, then ask your agent to remember something.')
   if (!results.some((result) => result.status !== 'not-found')) {
-    lines.push('No supported app found. Name one with --client claude-code|claude-desktop|cursor|windsurf.')
+    lines.push(`No supported app found. Name one with --client ${knownClients().map((client) => client.id).join('|')}.`)
   }
   lines.push(`Memory map: ${dashboard} (opens while an agent is connected, or run: synapse serve)`)
   lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')

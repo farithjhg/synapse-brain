@@ -176,3 +176,92 @@ test('init: the CLAUDE.md note is skipped with --no-claude-md, on dry runs and w
   assert.ok(readFileSync(file, 'utf8').startsWith('<!-- synapse:start -->'), 'a new file holds only the note')
   assert.match(formatInit(fresh), /CLAUDE\.md\s+added/)
 })
+
+test('init: Copilot (found through VS Code) and Kiro get Synapse and a memory note', () => {
+  const home = tempDir()
+  mkdirSync(join(home, '.config', 'Code'), { recursive: true })
+  mkdirSync(join(home, '.kiro'), { recursive: true })
+  const kiroSteering = join(home, '.kiro', 'steering', 'synapse.md')
+
+  const outcome = runInit({ home, platform: 'linux', env: {}, run: noClaude, server })
+  const byId = Object.fromEntries(outcome.results.map((result) => [result.id, result.status]))
+  assert.equal(byId.copilot, 'added')
+  assert.equal(byId['copilot-note'], 'added')
+  assert.equal(byId.kiro, 'added')
+  assert.equal(byId['kiro-note'], 'added')
+  assert.equal(byId.cursor, 'not-found')
+
+  // Copilot's portable format: stdio, with every tool enabled.
+  const copilot = JSON.parse(readFileSync(join(home, '.copilot', 'mcp-config.json'), 'utf8'))
+  assert.deepEqual(copilot.mcpServers.synapse, { type: 'stdio', ...server, tools: ['*'] })
+  const copilotNote = readFileSync(join(home, '.copilot', 'copilot-instructions.md'), 'utf8')
+  assert.match(copilotNote, /tools of the `synapse` MCP server: `recall` and `search`/)
+  assert.doesNotMatch(copilotNote, /mcp__/)
+
+  const kiro = JSON.parse(readFileSync(join(home, '.kiro', 'settings', 'mcp.json'), 'utf8'))
+  assert.deepEqual(kiro.mcpServers.synapse, server)
+  assert.match(readFileSync(kiroSteering, 'utf8'), /^---\ninclusion: always\n---\n\n<!-- synapse:start -->/)
+
+  const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server })
+  for (const id of ['copilot', 'copilot-note', 'kiro', 'kiro-note']) {
+    assert.equal(again.results.find((result) => result.id === id).status, 'unchanged', id)
+  }
+  assert.match(formatInit(outcome), /GitHub Copilot\s+added/)
+})
+
+test('init: COPILOT_HOME moves Copilot\'s files; --no-claude-md skips every note', () => {
+  const home = tempDir()
+  const copilotHome = join(home, 'elsewhere')
+  mkdirSync(copilotHome, { recursive: true })
+  mkdirSync(join(home, '.kiro'), { recursive: true })
+  const outcome = runInit({ home, platform: 'linux', env: { COPILOT_HOME: copilotHome }, run: noClaude, server, claudeMd: false })
+  const ids = outcome.results.filter((result) => result.status !== 'not-found').map((result) => result.id)
+  assert.deepEqual(ids, ['copilot', 'kiro'])
+  assert.ok(existsSync(join(copilotHome, 'mcp-config.json')))
+  assert.ok(!existsSync(join(home, '.copilot')))
+  assert.ok(!existsSync(join(copilotHome, 'copilot-instructions.md')))
+  assert.ok(!existsSync(join(home, '.kiro', 'steering')))
+})
+
+test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config.toml, and an AGENTS.md note', () => {
+  const home = tempDir()
+  const codex = join(home, '.codex')
+  mkdirSync(codex, { recursive: true })
+  const configFile = join(codex, 'config.toml')
+  const original = 'model = "gpt-5"  # keep me\n\n[mcp_servers.other]\ncommand = "x"\nargs = []\n'
+  writeFileSync(configFile, original)
+  const winServer = { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\synapse\\src\\cli.js', 'mcp'] }
+
+  const outcome = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
+  assert.deepEqual(outcome.results.map((result) => [result.id, result.status]), [['codex', 'added'], ['codex-note', 'added']])
+  const text = readFileSync(configFile, 'utf8')
+  assert.ok(text.startsWith(original), 'the rest of the file is kept as it was')
+  assert.match(text, /\n\[mcp_servers\.synapse\]\ncommand = "C:\\\\Program Files\\\\nodejs\\\\node\.exe"\nargs = \["C:\\\\synapse\\\\src\\\\cli\.js", "mcp"\]\n$/)
+  assert.ok(existsSync(`${configFile}.bak`))
+  assert.match(readFileSync(join(codex, 'AGENTS.md'), 'utf8'), /tools of the `synapse` MCP server/)
+
+  const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
+  assert.equal(again.results[0].status, 'unchanged')
+
+  // Pointing elsewhere: kept unless --force, which rewrites only Synapse's table.
+  const skipped = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'] })
+  assert.equal(skipped.results[0].status, 'skipped')
+  writeFileSync(configFile, `${text}\n[profiles.fast]\nmodel = "o4-mini"\n`)
+  const forced = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'], force: true })
+  assert.equal(forced.results[0].status, 'replaced')
+  const rewritten = readFileSync(configFile, 'utf8')
+  assert.match(rewritten, /\[mcp_servers\.synapse\]\ncommand = "node"\nargs = \["\/opt\/synapse\/src\/cli\.js", "mcp"\]\n\n\[profiles\.fast\]/)
+  assert.ok(rewritten.startsWith(original))
+  assert.equal((rewritten.match(/\[mcp_servers\.synapse\]/g) ?? []).length, 1)
+})
+
+test('init: CODEX_HOME moves Codex\'s files', () => {
+  const home = tempDir()
+  const codexHome = join(home, 'codex-home')
+  mkdirSync(codexHome, { recursive: true })
+  const outcome = runInit({ home, platform: 'linux', env: { CODEX_HOME: codexHome }, run: noClaude, server })
+  assert.equal(outcome.results.find((result) => result.id === 'codex').status, 'added')
+  assert.ok(existsSync(join(codexHome, 'config.toml')))
+  assert.ok(existsSync(join(codexHome, 'AGENTS.md')))
+  assert.ok(!existsSync(join(home, '.codex')))
+})

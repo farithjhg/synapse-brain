@@ -29,12 +29,12 @@ const { version: PKG_VERSION } = JSON.parse(
 const HELP = `Synapse — local memory for AI agents that says "not sure" instead of guessing.
 
 Usage:
-  synapse init                  Add Synapse to Claude Code, Claude Desktop, Cursor, Windsurf
-      --client <id>             only this app (repeatable): claude-code, claude-desktop, cursor, windsurf
+  synapse init                  Add Synapse to Claude Code, Claude Desktop, Cursor, Windsurf, Copilot, Codex, Kiro
+      --client <id>             only this app (repeatable): claude-code, claude-desktop, cursor, windsurf, copilot, codex, kiro
       --dry-run                 show what would change, write nothing
       --all                     include apps that were not detected
       --force                   replace an existing "synapse" entry that points elsewhere
-      --no-claude-md            don't add the memory note to ~/.claude/CLAUDE.md
+      --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
