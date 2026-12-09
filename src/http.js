@@ -51,11 +51,14 @@ const LOOPBACK_NAMES = ['127.0.0.1', 'localhost', '[::1]']
  *   blocks DNS-rebinding pages that resolve their own domain to 127.0.0.1.
  * - A browser Origin, when present, must be that same host; there are no CORS
  *   headers, so other sites cannot read replies either.
- * - Sec-Fetch-Site "cross-site" is refused, for browsers that omit Origin.
+ * - Sec-Fetch-Site "cross-site" is refused, for browsers that omit Origin,
+ *   except a top-level visit to a page (a link clicked in a chat or a doc):
+ *   it gets only the HTML, and the page's own API calls are same-origin.
+ *   A frame is not a top-level visit, so no other site can embed the page.
  * - POST bodies must be application/json, so plain HTML forms cannot post.
  * Returns an error message, or null when the request may proceed.
  */
-export function rejectForeign(request, { host, port }) {
+export function rejectForeign(request, { host, port, pathname = '' }) {
   const names = new Set([...LOOPBACK_NAMES, host])
   const allowed = new Set([...names].map((name) => `${name}:${port}`))
   const hostHeader = String(request.headers.host ?? '').toLowerCase()
@@ -71,7 +74,12 @@ export function rejectForeign(request, { host, port }) {
     }
     if (!allowed.has(originHost)) return 'cross-origin requests are not allowed'
   }
-  if (request.headers['sec-fetch-site'] === 'cross-site') return 'cross-site requests are not allowed'
+  const pageVisit =
+    request.method === 'GET' &&
+    request.headers['sec-fetch-mode'] === 'navigate' &&
+    request.headers['sec-fetch-dest'] === 'document' &&
+    !pathname.startsWith('/api/')
+  if (request.headers['sec-fetch-site'] === 'cross-site' && !pageVisit) return 'cross-site requests are not allowed'
   if (request.method === 'POST') {
     const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
     if (type !== 'application/json') return 'content-type must be application/json'
@@ -242,7 +250,7 @@ export async function startHttpServer({ brain, config, attempts = 8 }) {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? `${host}:${port}`}`)
     const pathname = url.pathname
 
-    const refusal = rejectForeign(request, { host, port: server.address()?.port ?? port })
+    const refusal = rejectForeign(request, { host, port: server.address()?.port ?? port, pathname })
     if (refusal) {
       json(response, request.method === 'POST' && refusal.startsWith('content-type') ? 415 : 403, { error: refusal })
       return
