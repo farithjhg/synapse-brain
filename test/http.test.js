@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Brain } from '../src/brain.js'
 import { startHttpServer } from '../src/http.js'
 import { tempDir, testBrain } from './helpers.js'
 
@@ -55,11 +56,21 @@ test('dashboard and REST API', async () => {
 test('the HTTP port is shared with a second process through the runtime file', async () => {
   const { brain, config } = testBrain(tempDir())
   const http = await startHttpServer({ brain, config })
-  assert.ok(http.port > 0)
-  const runtime = JSON.parse(await import('node:fs').then((fs) => fs.readFileSync(config.paths.runtimePath, 'utf8')))
-  assert.equal(runtime.port, http.port)
-  await new Promise((resolve) => http.server.close(resolve))
-  brain.close()
+  // A second process on the same memory, without the port, still reports the running dashboard.
+  const second = new Brain({ config: { ...config, runtime: undefined } })
+  try {
+    assert.ok(http.port > 0)
+    const fs = await import('node:fs')
+    const runtime = JSON.parse(fs.readFileSync(config.paths.runtimePath, 'utf8'))
+    assert.equal(runtime.port, http.port)
+    assert.equal(second.stats().brain.dashboardUrl, http.url)
+    fs.writeFileSync(config.paths.runtimePath, JSON.stringify({ ...runtime, pid: 2 ** 22 + 12345 }))
+    assert.equal(second.stats().brain.dashboardUrl, null, 'a stopped process is no dashboard')
+  } finally {
+    second.close()
+    await new Promise((resolve) => http.server.close(resolve))
+    brain.close()
+  }
 })
 
 function rawRequest(port, { method = 'GET', path = '/api/stats', headers = {}, body } = {}) {

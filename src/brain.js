@@ -16,7 +16,7 @@ import {
   wordTokens,
 } from './embed.js'
 import { EventEmitter } from 'node:events'
-import { statSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { askLLM, llmStatus } from './llm.js'
 import {
   enrich,
@@ -404,8 +404,13 @@ export class Brain {
     }
   }
 
+  /**
+   * This process's dashboard, or, when another Synapse process on the same
+   * memory holds the port (an agent app opened its own after `synapse serve`),
+   * that one's, from the runtime file it wrote and while it is still running.
+   */
   get dashboardUrl() {
-    return this.config.runtime?.dashboardUrl ?? null
+    return this.config.runtime?.dashboardUrl ?? sharedDashboardUrl(this.config.paths?.runtimePath)
   }
 
   /**
@@ -2042,4 +2047,23 @@ export class Brain {
 
 export function createBrain(options = {}) {
   return new Brain(options)
+}
+
+function sharedDashboardUrl(runtimePath) {
+  if (!runtimePath) return null
+  let runtime
+  try {
+    runtime = JSON.parse(readFileSync(runtimePath, 'utf8'))
+  } catch {
+    return null
+  }
+  if (typeof runtime?.url !== 'string' || !/^http:\/\/[^/\s]+$/.test(runtime.url)) return null
+  if (!Number.isInteger(runtime.pid) || runtime.pid <= 0) return null
+  try {
+    process.kill(runtime.pid, 0)
+  } catch (error) {
+    // EPERM: it runs under another user, but it runs.
+    if (error?.code !== 'EPERM') return null
+  }
+  return runtime.url
 }
