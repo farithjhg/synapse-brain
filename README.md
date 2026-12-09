@@ -122,6 +122,12 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
   - Request rates, sign-ups and memory size are limited.
   - Server settings can't be changed from a memory.
 
+## Listed on
+
+- [Official MCP Registry](https://registry.modelcontextprotocol.io) as `io.github.farithjhg/synapse-brain`
+
+[![Synapse MCP server](https://mcprush.com/badge/farithjhg-synapse-mcp/card.svg)](https://mcprush.com/to/farithjhg-synapse-mcp?ref=badge)
+
 ## Development
 
 ```bash
