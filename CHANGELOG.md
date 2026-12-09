@@ -1,8 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.2.2
+
+Two dashboard fixes. Nothing to migrate.
 
 - **Fixed: the dashboard refused to open from a link.** Clicking http://127.0.0.1:4319 in a chat, a doc or another site answered `{"error":"cross-site requests are not allowed"}`. A top-level visit to a page now loads; the API still refuses other sites, and no other site can show the dashboard in a frame.
+- **Fixed: `stats` said there was no dashboard while one was open.** When several Synapse processes share a memory (`synapse serve`, then an agent app starting its own), only the first gets the port. The others now report that process's dashboard URL, read from the runtime file it writes, while it is still running.
 
 ## 0.2.1
 
