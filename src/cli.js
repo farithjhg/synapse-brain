@@ -37,6 +37,7 @@ Usage:
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
       --no-hook                 don't add the Claude Code hook that reminds Claude to use memory with every prompt
+      --dashboard-at-login      also start the memory map (synapse serve) every time you log in
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
@@ -74,6 +75,7 @@ async function main() {
       'no-open': { type: 'boolean' },
       'no-claude-md': { type: 'boolean' },
       'no-hook': { type: 'boolean' },
+      'dashboard-at-login': { type: 'boolean' },
     },
   })
   const command = positionals[0] ?? 'mcp'
@@ -88,7 +90,7 @@ async function main() {
   }
   if (command === 'init') {
     const dryRun = Boolean(flags['dry-run'])
-    const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force), claudeMd: !flags['no-claude-md'], hook: !flags['no-hook'] })
+    const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force), claudeMd: !flags['no-claude-md'], hook: !flags['no-hook'], dashboardAtLogin: Boolean(flags['dashboard-at-login']) })
     process.stdout.write(formatInit(outcome, { dryRun }))
     if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
     return

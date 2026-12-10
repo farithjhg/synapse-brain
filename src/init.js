@@ -7,17 +7,45 @@
 import { execFileSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, sep } from 'node:path'
-import { ROOT } from './config.js'
+import { delimiter, dirname, join, sep } from 'node:path'
+import { ROOT, synapseHome } from './config.js'
+import { setupAutostart } from './autostart.js'
 
 /** The npm package name, from package.json, so a rename can't leave init behind. */
 export const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name
 
-/** How an agent app should start Synapse: through npx when installed that way, else this checkout. */
-export function serverCommand({ root = ROOT, execPath = process.execPath } = {}) {
+/** Where system tools live on macOS and Linux, after Node's own folder. */
+const SYSTEM_PATH = ['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
+
+/** The first `name` on a PATH string, or null. */
+function onPath(name, pathText, exists) {
+  for (const dir of String(pathText ?? '').split(delimiter)) {
+    if (dir && exists(join(dir, name))) return join(dir, name)
+  }
+  return null
+}
+
+/**
+ * How an agent app should start Synapse: through npx when installed that way,
+ * else this checkout.
+ *
+ * Apps opened from the Dock, Spotlight or a desktop menu don't get the
+ * terminal's PATH, so a bare `npx` (and the `node` its scripts start with) is
+ * not found when Node came from nvm, Homebrew or Volta, and Synapse silently
+ * never starts. On macOS and Linux the npx found on the PATH now is saved by
+ * its full path, with a PATH that has its folder. The folder is taken from the
+ * PATH, not from the resolved node binary, so a Homebrew upgrade doesn't break
+ * it. Windows apps get the system PATH and keep a bare npx.
+ */
+export function serverCommand({ root = ROOT, execPath = process.execPath, platform = process.platform, env = process.env, exists = existsSync } = {}) {
   const viaPackageManager = root.includes(`${sep}_npx${sep}`) || root.includes(`${sep}node_modules${sep}`)
-  if (viaPackageManager) return { command: 'npx', args: ['-y', PACKAGE_NAME, 'mcp'] }
-  return { command: execPath, args: [join(root, 'src', 'cli.js'), 'mcp'] }
+  if (!viaPackageManager) return { command: execPath, args: [join(root, 'src', 'cli.js'), 'mcp'] }
+  const args = ['-y', PACKAGE_NAME, 'mcp']
+  if (platform === 'win32') return { command: 'npx', args }
+  const npx = onPath('npx', env.PATH, exists) ?? (exists(join(dirname(execPath), 'npx')) ? join(dirname(execPath), 'npx') : null)
+  if (!npx) return { command: 'npx', args }
+  const binDir = dirname(npx)
+  return { command: npx, args, env: { PATH: [binDir, ...SYSTEM_PATH.filter((dir) => dir !== binDir)].join(':') } }
 }
 
 /** The apps Synapse knows how to set up, with where each keeps its MCP servers. */
@@ -47,6 +75,8 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       fallbacks: [join(home, '.local', 'bin', 'claude'), join(home, '.claude', 'local', 'claude')],
       claudeMd: join(claudeDir, 'CLAUDE.md'),
       settings: join(claudeDir, 'settings.json'),
+      // Where `claude mcp add --scope user` keeps servers.
+      stateFile: env.CLAUDE_CONFIG_DIR ? join(env.CLAUDE_CONFIG_DIR, '.claude.json') : join(home, '.claude.json'),
     },
     { id: 'claude-desktop', name: 'Claude Desktop', kind: 'json', dir: desktopDir, file: join(desktopDir, 'claude_desktop_config.json') },
     { id: 'cursor', name: 'Cursor', kind: 'json', dir: join(home, '.cursor'), file: join(home, '.cursor', 'mcp.json') },
@@ -100,7 +130,19 @@ function findBinary(bin, fallbacks, run) {
 }
 
 function sameServer(a, b) {
-  return a && b && a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? [])
+  return Boolean(a && b && a.command === b.command && JSON.stringify(a.args ?? []) === JSON.stringify(b.args ?? []) && JSON.stringify(a.env ?? {}) === JSON.stringify(b.env ?? {}))
+}
+
+/**
+ * An entry an earlier `init` wrote: it starts this package through npx, or a
+ * checkout's src/cli.js, in MCP mode. It is updated without --force; anything
+ * else under the same name is someone else's and is left alone.
+ */
+export function isSynapseEntry(entry) {
+  if (!entry || typeof entry.command !== 'string') return false
+  const args = Array.isArray(entry.args) ? entry.args.map(String) : []
+  if (args.at(-1) !== 'mcp') return false
+  return args.includes(PACKAGE_NAME) || /(^|[\\/])src[\\/]cli\.js$/.test(args.at(-2) ?? '')
 }
 
 function setupJson(client, name, base, { dryRun, force }) {
@@ -117,7 +159,7 @@ function setupJson(client, name, base, { dryRun, force }) {
   const servers = file.mcpServers && typeof file.mcpServers === 'object' ? file.mcpServers : {}
   const existing = servers[name]
   if (sameServer(existing, server)) return { status: 'unchanged', detail: client.file }
-  if (existing && !force) {
+  if (existing && !force && !isSynapseEntry(existing)) {
     return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
   }
   if (dryRun) return { status: 'would-add', detail: client.file }
@@ -144,6 +186,7 @@ function setupToml(client, name, server, { dryRun, force }) {
   const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\.(?:${name}|"${name}")\\s*\\]\\s*(#.*)?$`)
   const start = lines.findIndex((line) => header.test(line))
   const table = [`[mcp_servers.${name}]`, `command = ${tomlString(server.command)}`, `args = [${server.args.map(tomlString).join(', ')}]`]
+  if (server.env) table.push(`env = { ${Object.entries(server.env).map(([key, value]) => `${key} = ${tomlString(value)}`).join(', ')} }`)
   let next
   let replaced = false
   if (start === -1) {
@@ -159,8 +202,21 @@ function setupToml(client, name, server, { dryRun, force }) {
         return undefined
       }
     }
-    if (sameServer({ command: value('command'), args: value('args') }, server)) return { status: 'unchanged', detail: client.file }
-    if (!force) return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
+    // Only the env table init writes is read back: { KEY = "value", ... }.
+    const envLine = lines.slice(start + 1, end).find((entry) => /^\s*env\s*=/.test(entry))
+    let env
+    if (envLine) {
+      env = {}
+      for (const match of envLine.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*")/g)) {
+        if (match[1] === 'env') continue
+        try {
+          env[match[1]] = JSON.parse(match[2])
+        } catch {}
+      }
+    }
+    const existing = { command: value('command'), args: value('args'), ...(env ? { env } : {}) }
+    if (sameServer(existing, server)) return { status: 'unchanged', detail: client.file }
+    if (!force && !isSynapseEntry(existing)) return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
     // Keep a blank line that separated this table from the next one.
     while (end > start + 1 && lines[end - 1].trim() === '') end -= 1
     next = [...lines.slice(0, start), ...table, ...lines.slice(end)].join('\n')
@@ -171,9 +227,26 @@ function setupToml(client, name, server, { dryRun, force }) {
   return { status: replaced ? 'replaced' : 'added', detail: client.file }
 }
 
+/** `claude mcp add` arguments for a user-scope server. */
+function claudeAddArgs(name, server) {
+  const env = Object.entries(server.env ?? {}).flatMap(([key, value]) => ['-e', `${key}=${value}`])
+  return ['mcp', 'add', '--scope', 'user', name, ...env, '--', server.command, ...server.args]
+}
+
+/** The user-scope entry Claude Code keeps for `name`, or null. */
+function claudeEntry(stateFile, name) {
+  try {
+    return JSON.parse(readFileSync(stateFile, 'utf8'))?.mcpServers?.[name] ?? null
+  } catch {
+    return null
+  }
+}
+
 function setupClaudeCode(client, name, server, { dryRun, force, run }) {
-  const add = ['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args]
+  const add = claudeAddArgs(name, server)
   const shown = `claude ${add.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')}`
+  const existing = client.stateFile ? claudeEntry(client.stateFile, name) : null
+  if (existing && sameServer(existing, server)) return { status: 'unchanged', detail: 'user scope (all projects)' }
   if (dryRun) return { status: 'would-add', detail: shown }
   try {
     run(client.bin, add)
@@ -181,7 +254,8 @@ function setupClaudeCode(client, name, server, { dryRun, force, run }) {
   } catch (error) {
     const message = `${error.stderr ?? ''}${error.stdout ?? ''}${error.message ?? ''}`
     if (/already exists/i.test(message)) {
-      if (!force) return { status: 'skipped', detail: `"${name}" already exists in Claude Code; rerun with --force to replace it` }
+      // One an earlier init wrote (a bare npx, say) is updated; anything else needs --force.
+      if (!force && !isSynapseEntry(existing)) return { status: 'skipped', detail: `"${name}" already exists in Claude Code; rerun with --force to replace it` }
       try {
         run(client.bin, ['mcp', 'remove', '--scope', 'user', name])
         run(client.bin, add)
@@ -319,6 +393,7 @@ export function runInit(options = {}) {
     force = false,
     claudeMd = true,
     hook = true,
+    dashboardAtLogin = false,
     run = defaultRun,
     server = serverCommand(),
   } = options
@@ -345,7 +420,7 @@ export function runInit(options = {}) {
       client.kind === 'cli'
         ? detected
           ? setupClaudeCode(client, name, server, { dryRun, force, run })
-          : { status: dryRun ? 'would-add' : 'not-found', detail: `claude ${['mcp', 'add', '--scope', 'user', name, '--', server.command, ...server.args].join(' ')}` }
+          : { status: dryRun ? 'would-add' : 'not-found', detail: `claude ${claudeAddArgs(name, server).join(' ')}` }
         : client.kind === 'toml'
           ? setupToml(client, name, server, { dryRun, force })
           : setupJson(client, name, server, { dryRun, force })
@@ -365,6 +440,22 @@ export function runInit(options = {}) {
     if (client.id === 'claude-code' && hook && detected && ready) {
       results.push({ id: 'claude-hook', name: 'Claude Code hook', ...setupClaudeHook({ file: client.settings, name, dryRun }) })
     }
+  }
+  if (dashboardAtLogin) {
+    results.push({
+      id: 'dashboard-login',
+      name: 'Memory map',
+      ...setupAutostart({
+        server,
+        home: options.home ?? homedir(),
+        platform: options.platform ?? process.platform,
+        env: options.env ?? process.env,
+        logDir: options.logDir ?? synapseHome(),
+        uid: options.uid,
+        dryRun,
+        run,
+      }),
+    })
   }
   return { server, results }
 }
@@ -392,7 +483,10 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   if (!results.some((result) => result.status !== 'not-found')) {
     lines.push(`No supported app found. Name one with --client ${knownClients().map((client) => client.id).join('|')}.`)
   }
-  lines.push(`Memory map: ${dashboard} (opens while an agent is connected, or run: synapse serve)`)
+  const login = results.find((result) => result.id === 'dashboard-login')
+  if (login?.remove) lines.push(`Memory map: ${dashboard}, started at every login. To stop that: ${login.remove}`)
+  else if (!login) lines.push(`Memory map: ${dashboard} (opens while an agent is connected; run \`synapse serve\`, or init with --dashboard-at-login to keep it on)`)
+  else lines.push(`Memory map: ${dashboard}`)
   lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')
   return `${lines.join('\n')}\n`
 }

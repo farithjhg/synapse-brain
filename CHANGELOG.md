@@ -17,6 +17,12 @@
   - A close fact from another project never answers. It is listed under `otherProjects`, so the agent can check whether it holds here too.
 - **`search` looks at the current project and global facts.** `allProjects` searches them all. The memory map and its search show every project, and a fact's card says which project it belongs to. `stats` counts facts per project.
 - ABCD results are unchanged, with or without a project.
+- **Fixed: Synapse could stop starting after a restart.**
+  - Apps opened from the Dock, Spotlight or a desktop menu don't get the terminal's PATH. With Node from nvm, Homebrew or Volta, they couldn't find `npx`, so Synapse never started.
+  - On macOS and Linux, `init` now saves the full path to `npx` and a `PATH` with Node's folder in every app's entry: Claude Code, Claude Desktop, Cursor, Windsurf, Copilot, Codex and Kiro. The folder comes from your PATH, not from the resolved binary, so `brew upgrade` doesn't break it.
+  - Run `npx synapse-brain@latest init` again to update.
+- **`init` updates entries an earlier version wrote, without `--force`.** It also leaves Claude Code alone when its entry is already right; before, a second run reported "skipped". `--force` is now only needed to replace someone else's `synapse` entry.
+- **`init --dashboard-at-login` keeps the memory map running from login.** It installs a launchd agent on macOS, a systemd user service on Linux, or a hidden Startup item on Windows, each running `synapse serve`, and starts it now. It's opt-in; `init` prints how to remove it.
 
 ## 0.2.5
 

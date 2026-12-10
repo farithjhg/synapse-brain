@@ -244,10 +244,17 @@ test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config
   const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
   assert.equal(again.results[0].status, 'unchanged')
 
-  // Pointing elsewhere: kept unless --force, which rewrites only Synapse's table.
+  // An entry an earlier init wrote is updated in place, without --force.
+  const updated = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'] })
+  assert.equal(updated.results[0].status, 'replaced')
+  writeFileSync(configFile, text)
+
+  // Someone else's "synapse" is kept unless --force, which rewrites only Synapse's table.
+  const foreign = text.replace(/command = .*\nargs = .*\n$/, 'command = "other-memory"\nargs = ["serve"]\n')
+  writeFileSync(configFile, foreign)
   const skipped = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'] })
   assert.equal(skipped.results[0].status, 'skipped')
-  writeFileSync(configFile, `${text}\n[profiles.fast]\nmodel = "o4-mini"\n`)
+  writeFileSync(configFile, `${foreign}\n[profiles.fast]\nmodel = "o4-mini"\n`)
   const forced = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'], force: true })
   assert.equal(forced.results[0].status, 'replaced')
   const rewritten = readFileSync(configFile, 'utf8')
@@ -324,4 +331,103 @@ test('init: CLAUDE_CONFIG_DIR moves the CLAUDE.md note and the hook', () => {
 
 test('init: the hook command prints the reminder unchanged in sh', { skip: process.platform === 'win32' }, () => {
   assert.equal(execFileSync('sh', ['-c', hookCommand()], { encoding: 'utf8' }), `${hookReminder()}\n`)
+})
+
+test('init: apps opened from the Dock find Node: npx is saved by full path, with a PATH that has its folder', () => {
+  const root = `${sep}home${sep}.npm${sep}_npx${sep}abc${sep}node_modules${sep}synapse-brain`
+  const bin = tempDir()
+  writeFileSync(join(bin, 'npx'), '')
+  const mac = serverCommand({ root, platform: 'darwin', env: { PATH: `/nowhere:${bin}` } })
+  assert.equal(mac.command, join(bin, 'npx'))
+  assert.deepEqual(mac.args, ['-y', 'synapse-brain', 'mcp'])
+  assert.equal(mac.env.PATH, `${bin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)
+  // Windows apps get the system PATH; nothing found keeps a bare npx.
+  assert.deepEqual(serverCommand({ root, platform: 'win32', env: { PATH: bin } }), { command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] })
+  assert.equal(serverCommand({ root, platform: 'linux', env: { PATH: '/nowhere' }, execPath: '/also/nowhere/node' }).command, 'npx')
+})
+
+test('init: an entry an earlier init wrote is updated without --force; Claude Code is left alone when already set', () => {
+  const home = fakeHome()
+  const newServer = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' } }
+  const cursorFile = join(home, '.cursor', 'mcp.json')
+  writeFileSync(cursorFile, JSON.stringify({ mcpServers: { synapse: { command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] } } }))
+  const updated = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: newServer, only: ['cursor'] })
+  assert.equal(updated.results[0].status, 'replaced')
+  assert.deepEqual(JSON.parse(readFileSync(cursorFile, 'utf8')).mcpServers.synapse, newServer)
+  assert.equal(runInit({ home, platform: 'linux', env: {}, run: noClaude, server: newServer, only: ['cursor'] }).results[0].status, 'unchanged')
+
+  // Claude Code: a bare npx from 0.2 is replaced; the same entry again is not touched.
+  const calls = []
+  let stored = { type: 'stdio', command: 'npx', args: ['-y', 'synapse-brain', 'mcp'], env: {} }
+  const run = (bin, args) => {
+    calls.push(args.join(' '))
+    if (args[0] === '--version') return 'ok'
+    if (args[1] === 'add' && stored) throw Object.assign(new Error('MCP server synapse already exists in user config'), { stderr: '' })
+    if (args[1] === 'remove') stored = null
+    if (args[1] === 'add') {
+      stored = { type: 'stdio', command: newServer.command, args: newServer.args, env: newServer.env }
+      writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { synapse: stored } }))
+    }
+    return 'ok'
+  }
+  writeFileSync(join(home, '.claude.json'), JSON.stringify({ mcpServers: { synapse: stored } }))
+  const first = runInit({ home, env: {}, run, server: newServer, only: ['claude-code'], claudeMd: false, hook: false })
+  assert.equal(first.results[0].status, 'replaced')
+  assert.ok(calls.includes('mcp add --scope user synapse -e PATH=/opt/homebrew/bin:/usr/bin:/bin -- /opt/homebrew/bin/npx -y synapse-brain mcp'))
+  calls.length = 0
+  const again = runInit({ home, env: {}, run, server: newServer, only: ['claude-code'], claudeMd: false, hook: false })
+  assert.equal(again.results[0].status, 'unchanged')
+  assert.ok(!calls.some((call) => call.startsWith('mcp ')), 'nothing is re-added')
+
+  // Codex keeps the PATH in an env table, read back on the next run.
+  mkdirSync(join(home, '.codex'))
+  assert.equal(runInit({ home, platform: 'linux', env: {}, run: noClaude, server: newServer, only: ['codex'] }).results[0].status, 'added')
+  assert.match(readFileSync(join(home, '.codex', 'config.toml'), 'utf8'), /\nenv = \{ PATH = "\/opt\/homebrew\/bin:\/usr\/bin:\/bin" \}\n$/)
+  assert.equal(runInit({ home, platform: 'linux', env: {}, run: noClaude, server: newServer, only: ['codex'] }).results[0].status, 'unchanged')
+})
+
+test('init --dashboard-at-login: a login item for each system that runs synapse serve', () => {
+  const server = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' } }
+  const calls = []
+  const run = (bin, args) => {
+    calls.push([bin, ...args].join(' '))
+    return 'ok'
+  }
+  const options = (home, platform, extra = {}) => ({ home, platform, env: {}, run, server, only: ['cursor'], dashboardAtLogin: true, logDir: join(home, '.synapse'), uid: 501, ...extra })
+  const loginOf = (outcome) => outcome.results.find((result) => result.id === 'dashboard-login')
+
+  const mac = fakeHome()
+  const plist = join(mac, 'Library', 'LaunchAgents', 'io.github.farithjhg.synapse-dashboard.plist')
+  assert.equal(loginOf(runInit(options(mac, 'darwin', { dryRun: true }))).status, 'would-add')
+  assert.equal(existsSync(plist), false)
+  const added = runInit(options(mac, 'darwin'))
+  assert.equal(loginOf(added).status, 'added')
+  const text = readFileSync(plist, 'utf8')
+  assert.match(text, /<string>\/opt\/homebrew\/bin\/npx<\/string>\n {4}<string>-y<\/string>\n {4}<string>synapse-brain<\/string>\n {4}<string>serve<\/string>/)
+  assert.match(text, /<key>PATH<\/key><string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/)
+  assert.ok(calls.includes(`launchctl bootstrap gui/501 ${plist}`))
+  assert.match(formatInit(added), /started at every login\. To stop that: launchctl bootout gui\/501/)
+  assert.equal(loginOf(runInit(options(mac, 'darwin'))).status, 'unchanged')
+
+  const linux = fakeHome()
+  calls.length = 0
+  runInit(options(linux, 'linux'))
+  const unit = readFileSync(join(linux, '.config', 'systemd', 'user', 'synapse-dashboard.service'), 'utf8')
+  assert.match(unit, /\nExecStart="\/opt\/homebrew\/bin\/npx" "-y" "synapse-brain" "serve"\n/)
+  assert.match(unit, /\nEnvironment="PATH=\/opt\/homebrew\/bin:\/usr\/bin:\/bin"\n/)
+  assert.ok(calls.includes('systemctl --user enable --now synapse-dashboard.service'))
+
+  // Starting it now can fail (no systemd user session); the file is still there for the next login.
+  const failing = runInit({ ...options(fakeHome(), 'linux'), run: (bin, args) => { if (bin === 'systemctl') throw new Error('Failed to connect to bus'); return 'ok' } })
+  assert.match(loginOf(failing).detail, /starts at your next login; starting it now failed: Failed to connect to bus/)
+
+  const win = fakeHome()
+  const winServer = { command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] }
+  runInit({ ...options(win, 'win32'), server: winServer, env: { APPDATA: join(win, 'AppData') } })
+  const vbs = readFileSync(join(win, 'AppData', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup', 'synapse-dashboard.vbs'), 'utf8')
+  assert.match(vbs, /CreateObject\("WScript\.Shell"\)\.Run "cmd \/c npx -y synapse-brain serve", 0, False/)
+
+  const plain = runInit({ home: fakeHome(), platform: 'linux', env: {}, run, server, only: ['cursor'] })
+  assert.equal(loginOf(plain), undefined, 'off unless asked')
+  assert.match(formatInit(plain), /--dashboard-at-login/)
 })

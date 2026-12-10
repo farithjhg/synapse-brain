@@ -35,6 +35,10 @@ It finds Claude Code, Claude Desktop, Cursor, Windsurf, GitHub Copilot (VS Code 
 
 For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. Copilot gets the same note in `~/.copilot/copilot-instructions.md`, Codex in `~/.codex/AGENTS.md`, and Kiro in an always-included steering file, `~/.kiro/steering/synapse.md`. Each note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip them with `--no-claude-md`.
 
+On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's folder in each app's entry. Apps opened from the Dock or a menu don't get your terminal's PATH, and without this they can't start Synapse when Node comes from nvm, Homebrew or Volta. If you switch Node versions with nvm, run `init` again. Running `init` again also updates entries an earlier version wrote; `--force` is only needed to replace someone else's `synapse` entry.
+
+Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
+
 Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
