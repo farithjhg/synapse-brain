@@ -1,6 +1,6 @@
 {
   "name": "synapse-brain",
-  "version": "0.2.4",
+  "version": "0.2.5",
   "mcpName": "io.github.farithjhg/synapse-brain",
   "type": "module",
   "description": "Local memory for AI agents that says \"not sure\" instead of guessing. One-line MCP setup, live memory map, no dependencies.",

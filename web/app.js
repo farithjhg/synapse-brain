@@ -1196,14 +1196,14 @@ function renderEntityDetail(node) {
 function feedbackRow(id, query = '') {
   const row = el('div', 'fb-row')
   row.append(el('span', 'fb-label', 'Was this right?'))
-  for (const [verdict, label] of [['helpful', 'Helpful'], ['wrong', 'Wrong'], ['outdated', 'Outdated']]) {
+  for (const [verdict, label] of [['helpful', 'Helpful'], ['wrong', 'Wrong'], ['outdated', 'Outdated'], ['irrelevant', 'Not relevant']]) {
     const button = el('button', `fb ${verdict}`, label)
     button.type = 'button'
     button.addEventListener('click', async () => {
       for (const other of row.querySelectorAll('button')) other.disabled = true
       try {
         const result = await api('api/feedback', { method: 'POST', body: JSON.stringify({ id, verdict, query }) })
-        showToast(result.proposal ? 'Thanks — queued for review' : 'Thanks — memory strengthened')
+        showToast(result.proposal ? 'Thanks — queued for review' : verdict === 'irrelevant' ? 'Thanks — noted, the fact is unchanged' : verdict === 'helpful' ? 'Thanks — memory strengthened' : 'Thanks — memory weakened')
       } catch (error) {
         showToast(error.message, 'error')
         for (const other of row.querySelectorAll('button')) other.disabled = false
@@ -1220,7 +1220,9 @@ function provenanceView(provenance) {
   const parts = [`${provenance.match} · ${provenance.verified ? 'verified' : 'unverified'} · source ${provenance.source} · revision ${provenance.revisions}`]
   if (provenance.sharedEntities?.length) parts.push(`shares ${provenance.sharedEntities.join(', ')}`)
   const fb = provenance.feedback
-  if (fb && fb.helpful + fb.wrong + fb.outdated > 0) parts.push(`feedback ${fb.helpful} helpful, ${fb.wrong} wrong, ${fb.outdated} outdated`)
+  if (fb && fb.helpful + fb.wrong + fb.outdated + (fb.irrelevant ?? 0) > 0) {
+    parts.push(`feedback ${fb.helpful} helpful, ${fb.wrong} wrong, ${fb.outdated} outdated${fb.irrelevant ? `, ${fb.irrelevant} not relevant` : ''}`)
+  }
   box.append(el('span', null, parts.join(' · ')))
   if (provenance.path?.length > 1) {
     const path = el('span', 'prov-path')

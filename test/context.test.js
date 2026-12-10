@@ -112,3 +112,32 @@ test('recall explains itself and feedback adjusts the fact', async () => {
   assert.equal(brain.stats().counts.neurons, 0)
   brain.close()
 })
+
+test('irrelevant feedback is recorded but never counts against the fact', async () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    const fact = brain.remember({ question: 'Which CI do we use?', answer: 'GitHub Actions.', importance: 0.5 })
+    const before = brain.store.getNeuron(fact.id)
+    for (let i = 0; i < 3; i += 1) {
+      const result = brain.feedback({ id: fact.id, verdict: 'irrelevant', query: 'How do I rename a column?' })
+      assert.equal(result.proposal, null, 'nothing is queued for review')
+      assert.equal(result.retired, undefined)
+    }
+    const after = brain.store.getNeuron(fact.id)
+    assert.equal(after.strength, before.strength)
+    assert.equal(after.confidence, before.confidence)
+    assert.deepEqual(brain.store.feedbackCounts().get(fact.id), { helpful: 0, wrong: 0, outdated: 0, irrelevant: 3 })
+
+    // It still answers at full rank, and does not fade faster when consolidating.
+    const hit = await brain.recall('Which CI do we use?')
+    assert.equal(hit.provenance.factId, fact.id)
+    assert.equal(hit.provenance.feedback.irrelevant, 3)
+    const other = brain.remember({ question: 'Which cloud region do we deploy to?', answer: 'eu-west-1.', importance: 0.5 })
+    const start = { fact: brain.store.getNeuron(fact.id).strength, other: brain.store.getNeuron(other.id).strength }
+    brain.dream()
+    const loss = (id, from) => 1 - brain.store.getNeuron(id).strength / from
+    assert.ok(Math.abs(loss(fact.id, start.fact) - loss(other.id, start.other)) < 0.02, 'decays like a fact with no feedback')
+  } finally {
+    brain.close()
+  }
+})

@@ -676,11 +676,11 @@ export class Store {
     )
   }
 
-  /** Map of neuronId -> { helpful, wrong, outdated }. */
+  /** Map of neuronId -> { helpful, wrong, outdated, irrelevant }. */
   feedbackCounts() {
     const counts = new Map()
     for (const row of this._q('SELECT neuron_id, verdict, COUNT(*) AS n FROM feedback GROUP BY neuron_id, verdict').all()) {
-      const entry = counts.get(row.neuron_id) ?? { helpful: 0, wrong: 0, outdated: 0 }
+      const entry = counts.get(row.neuron_id) ?? { helpful: 0, wrong: 0, outdated: 0, irrelevant: 0 }
       entry[row.verdict] = row.n
       counts.set(row.neuron_id, entry)
     }

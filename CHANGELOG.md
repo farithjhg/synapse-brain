@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.2.5
+
+Nothing to migrate. Rerun `npx synapse-brain@latest init` to get the new hook wording.
+
+- **`feedback` takes `irrelevant`.** It means the fact may be right, but the task didn't need it. Before, an agent had to call such a fact `wrong`, which weakened a correct fact and could queue it for review, or say nothing. `irrelevant` is recorded with its query and changes nothing about the fact: not its strength, its rank or how fast it fades. The dashboard has a "Not relevant" button, and `scripts/metrics.sql` counts it. In Ownpast's published data, recalls a task didn't need were about five times as common as misleading ones.
+- **The Claude Code hook asks for recall when a task starts, not before every message.** The 0.2.4 wording ("before you start on this message, call recall") encouraged recalls for replies that need no memory. Those are the main source of irrelevant recalls in Ownpast's data. `init` replaces the old hook in place.
+- `docs/PLAN-0.3.md`: the plan for memory per project, a hook that adds matching facts, and trust that grows when a fact proves right.
+
 ## 0.2.4
 
 - **`init` adds a Claude Code hook that reminds Claude to use memory with every prompt.** The CLAUDE.md note is read once, at the start of a session, and fresh sessions still skipped memory in about 1 task in 10; in a long session it fades further. `init` now adds a `UserPromptSubmit` hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) whose output, a one-line reminder to recall the user's preferences and the project's conventions before starting and to remember durable facts, Claude sees with each message. It is a single-quoted `echo`, so no process starts on every prompt. Your other settings and hooks are kept, the old file is copied to `settings.json.bak`, an invalid file is left alone, and rerunning `init` refreshes the hook instead of adding a second one. `--no-hook` skips it.

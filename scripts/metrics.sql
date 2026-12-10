@@ -87,7 +87,7 @@ SELECT left(question, 70) AS question, created::DATE AS created, source
 FROM facts WHERE hits = 0 AND created < now() - INTERVAL 14 DAY
 ORDER BY created LIMIT 15;
 
-.print '\n== Feedback from agents (helpful / wrong / outdated) =='
+.print '\n== Feedback from agents (helpful / wrong / outdated / irrelevant) =='
 SELECT left(f.question, 60) AS question, fb.verdict, count(*) AS times
 FROM syn.feedback fb JOIN facts f ON f.id = fb.neuron_id
 GROUP BY ALL ORDER BY times DESC LIMIT 15;
