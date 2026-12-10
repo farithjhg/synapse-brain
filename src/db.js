@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS neurons (
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   last_fired_at       INTEGER,
-  taught_at           INTEGER
+  taught_at           INTEGER,
+  scope               TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_neurons_phrase ON neurons(phrase_key);
@@ -202,6 +203,8 @@ function mapNeuron(row) {
     updatedAt: row.updated_at,
     lastFiredAt: row.last_fired_at,
     taughtAt: row.taught_at ?? row.created_at,
+    // '' is global; otherwise the key of the project the fact belongs to.
+    scope: row.scope ?? '',
   }
 }
 
@@ -261,15 +264,15 @@ export class Store {
         INSERT INTO neurons (
           id, question, normalized_question, phrase_key, answer, tags, aliases, embedding, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at, taught_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, updated_at, last_fired_at, taught_at, scope
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
       getNeuron: this.db.prepare('SELECT * FROM neurons WHERE id = ?'),
       // Everything but the hashed-vector blob, which is rebuilt from the question.
       allNeurons: this.db.prepare(`
         SELECT id, question, normalized_question, phrase_key, answer, tags, aliases, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at, taught_at
+          created_at, updated_at, last_fired_at, taught_at, scope
         FROM neurons
       `),
       countNeurons: this.db.prepare('SELECT COUNT(*) AS n FROM neurons'),
@@ -310,7 +313,7 @@ export class Store {
           tags = ?, aliases = ?, embedding = ?, dim = ?,
           strength = ?, importance = ?, confidence = ?,
           hits = ?, misses = ?, revisions = ?, source = ?,
-          updated_at = ?, last_fired_at = ?, taught_at = ?
+          updated_at = ?, last_fired_at = ?, taught_at = ?, scope = ?
         WHERE id = ?
       `),
       touchSynapse: this.db.prepare(
@@ -341,6 +344,9 @@ export class Store {
       // is the closest honest value (it can only make a fact look older).
       this.db.exec('UPDATE neurons SET taught_at = created_at WHERE taught_at IS NULL')
     }
+    // Memory per project (0.3): every fact taught before it is global.
+    if (!columns.has('scope')) this.db.exec("ALTER TABLE neurons ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_neurons_scope ON neurons(scope)')
   }
 
   /**
@@ -382,6 +388,7 @@ export class Store {
       neuron.updatedAt,
       neuron.lastFiredAt ?? null,
       neuron.taughtAt ?? neuron.createdAt,
+      neuron.scope ?? '',
     )
     return neuron
   }
@@ -425,6 +432,7 @@ export class Store {
       next.updatedAt,
       next.lastFiredAt ?? null,
       next.taughtAt ?? next.createdAt,
+      next.scope ?? '',
       id,
     )
     return this.getNeuron(id)

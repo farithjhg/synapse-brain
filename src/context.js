@@ -470,6 +470,9 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
       const a = fresh.byId.get(synapse.fromId)
       const b = fresh.byId.get(synapse.toId)
       if (!a || !b) continue
+      // Different projects may answer the same question differently, and a
+      // project's fact overrides a global one: neither is a contradiction.
+      if ((a.scope ?? '') !== (b.scope ?? '')) continue
       const pair = [a.id, b.id].sort().join('|')
       if (checked.has(pair)) continue
       checked.add(pair)
