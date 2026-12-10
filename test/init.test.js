@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, sep } from 'node:path'
-import { runInit, serverCommand, formatInit } from '../src/init.js'
+import { runInit, serverCommand, formatInit, hookCommand, hookReminder } from '../src/init.js'
+import { execFileSync } from 'node:child_process'
 import { loadDemo, DEMO_FACTS } from '../src/demo.js'
 import { tempDir, testBrain } from './helpers.js'
 
@@ -135,7 +136,7 @@ test('init: adds the memory note to Claude Code\'s CLAUDE.md, keeping the rest o
   const run = () => 'ok'
 
   const first = runInit({ home, only: ['claude-code'], run, server })
-  assert.deepEqual(first.results.map((result) => [result.id, result.status]), [['claude-code', 'added'], ['claude-md', 'added']])
+  assert.deepEqual(first.results.map((result) => [result.id, result.status]), [['claude-code', 'added'], ['claude-md', 'added'], ['claude-hook', 'added']])
   const text = readFileSync(file, 'utf8')
   assert.ok(text.startsWith('# My rules\n\nUse tabs.\n\n<!-- synapse:start -->'), 'the user\'s rules stay first and untouched')
   assert.match(text, /mcp__synapse__recall/)
@@ -160,7 +161,7 @@ test('init: the CLAUDE.md note is skipped with --no-claude-md, on dry runs and w
   const file = join(home, '.claude', 'CLAUDE.md')
   const run = () => 'ok'
 
-  const optOut = runInit({ home, only: ['claude-code'], run, server, claudeMd: false })
+  const optOut = runInit({ home, only: ['claude-code'], run, server, claudeMd: false, hook: false })
   assert.equal(optOut.results.length, 1)
   assert.equal(existsSync(file), false)
 
@@ -264,4 +265,63 @@ test('init: CODEX_HOME moves Codex\'s files', () => {
   assert.ok(existsSync(join(codexHome, 'config.toml')))
   assert.ok(existsSync(join(codexHome, 'AGENTS.md')))
   assert.ok(!existsSync(join(home, '.codex')))
+})
+
+test('init: Claude Code gets a UserPromptSubmit hook that reminds it to use memory, keeping other settings and hooks', () => {
+  const home = tempDir()
+  const file = join(home, '.claude', 'settings.json')
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  const theirs = { type: 'command', command: 'my-linter' }
+  writeFileSync(file, JSON.stringify({ model: 'opus', hooks: { UserPromptSubmit: [{ hooks: [theirs] }], Stop: [{ hooks: [{ type: 'command', command: 'beep' }] }] } }))
+  const run = () => 'ok'
+
+  const first = runInit({ home, env: {}, only: ['claude-code'], run, server })
+  assert.equal(first.results.find((result) => result.id === 'claude-hook').status, 'added')
+  const settings = JSON.parse(readFileSync(file, 'utf8'))
+  assert.equal(settings.model, 'opus')
+  assert.equal(settings.hooks.Stop[0].hooks[0].command, 'beep')
+  assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [theirs] }, { hooks: [{ type: 'command', command: hookCommand() }] }])
+  assert.ok(existsSync(`${file}.bak`))
+
+  const again = runInit({ home, env: {}, only: ['claude-code'], run, server })
+  assert.equal(again.results.find((result) => result.id === 'claude-hook').status, 'unchanged')
+
+  // An older wording is replaced, not added twice.
+  const old = JSON.parse(readFileSync(file, 'utf8'))
+  old.hooks.UserPromptSubmit[1].hooks[0].command = "echo 'Synapse memory: old text'"
+  writeFileSync(file, JSON.stringify(old))
+  const refreshed = runInit({ home, env: {}, only: ['claude-code'], run, server })
+  assert.equal(refreshed.results.find((result) => result.id === 'claude-hook').status, 'replaced')
+  const commands = JSON.parse(readFileSync(file, 'utf8')).hooks.UserPromptSubmit.flatMap((group) => group.hooks.map((hook) => hook.command))
+  assert.deepEqual(commands, ['my-linter', hookCommand()])
+})
+
+test('init: the hook is skipped with --no-hook and on dry runs; invalid settings.json is never touched', () => {
+  const home = tempDir()
+  const file = join(home, '.claude', 'settings.json')
+  const run = () => 'ok'
+  const hookOf = (outcome) => outcome.results.find((result) => result.id === 'claude-hook')
+
+  assert.equal(hookOf(runInit({ home, env: {}, only: ['claude-code'], run, server, hook: false })), undefined)
+  assert.equal(hookOf(runInit({ home, env: {}, only: ['claude-code'], run, server, dryRun: true })).status, 'would-add')
+  assert.equal(existsSync(file), false)
+  assert.equal(hookOf(runInit({ home: tempDir(), env: {}, run: noClaude, server, only: [] })), undefined)
+
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  writeFileSync(file, '{ broken')
+  assert.equal(hookOf(runInit({ home, env: {}, only: ['claude-code'], run, server })).status, 'error')
+  assert.equal(readFileSync(file, 'utf8'), '{ broken')
+})
+
+test('init: CLAUDE_CONFIG_DIR moves the CLAUDE.md note and the hook', () => {
+  const home = tempDir()
+  const configDir = join(tempDir(), 'claude-config')
+  runInit({ home, env: { CLAUDE_CONFIG_DIR: configDir }, only: ['claude-code'], run: () => 'ok', server })
+  assert.ok(existsSync(join(configDir, 'CLAUDE.md')))
+  assert.ok(existsSync(join(configDir, 'settings.json')))
+  assert.equal(existsSync(join(home, '.claude')), false)
+})
+
+test('init: the hook command prints the reminder unchanged in sh', { skip: process.platform === 'win32' }, () => {
+  assert.equal(execFileSync('sh', ['-c', hookCommand()], { encoding: 'utf8' }), `${hookReminder()}\n`)
 })

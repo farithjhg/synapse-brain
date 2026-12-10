@@ -28,6 +28,7 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       : platform === 'win32'
         ? join(env.APPDATA || join(home, 'AppData', 'Roaming'), 'Claude')
         : join(env.XDG_CONFIG_HOME || join(home, '.config'), 'Claude')
+  const claudeDir = env.CLAUDE_CONFIG_DIR || join(home, '.claude')
   const copilotDir = env.COPILOT_HOME || join(home, '.copilot')
   const codexDir = env.CODEX_HOME || join(home, '.codex')
   const vscodeDir =
@@ -44,6 +45,8 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       bin: 'claude',
       // The installer puts `claude` here, and these folders are often missing from PATH.
       fallbacks: [join(home, '.local', 'bin', 'claude'), join(home, '.claude', 'local', 'claude')],
+      claudeMd: join(claudeDir, 'CLAUDE.md'),
+      settings: join(claudeDir, 'settings.json'),
     },
     { id: 'claude-desktop', name: 'Claude Desktop', kind: 'json', dir: desktopDir, file: join(desktopDir, 'claude_desktop_config.json') },
     { id: 'cursor', name: 'Cursor', kind: 'json', dir: join(home, '.cursor'), file: join(home, '.cursor', 'mcp.json') },
@@ -246,8 +249,61 @@ export function setupNote({ file, name = 'synapse', tools = 'claude-code', front
 }
 
 /** Add or refresh Synapse's note in ~/.claude/CLAUDE.md, leaving the rest of the file alone. */
-export function setupClaudeMd({ home = homedir(), name = 'synapse', dryRun = false } = {}) {
-  return setupNote({ file: join(home, '.claude', 'CLAUDE.md'), name, dryRun })
+export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', 'CLAUDE.md'), name = 'synapse', dryRun = false } = {}) {
+  return setupNote({ file, name, dryRun })
+}
+
+/**
+ * What the Claude Code hook puts in front of Claude with every prompt. The
+ * CLAUDE.md note is read once, at the start of a session, and can be lost in
+ * a long one; this reminder arrives with each message.
+ */
+export function hookReminder(name = 'synapse') {
+  return `Synapse memory: before you start on this message, call mcp__${name}__recall or mcp__${name}__search for the preferences of the user and the conventions, decisions and people of this project that apply. When you learn a durable fact, call mcp__${name}__remember.`
+}
+
+/**
+ * The hook command. Claude Code runs it in sh/Git Bash, or PowerShell on
+ * Windows without Git Bash; a single-quoted echo prints the text unchanged
+ * in all of them, and starts no Node process on every prompt.
+ */
+export function hookCommand(name = 'synapse') {
+  const text = hookReminder(name)
+  if (/['"`$\\%!]/.test(text)) throw new Error(`hook text cannot be quoted safely: ${text}`)
+  return `echo '${text}'`
+}
+
+const isSynapseHook = (hook) => typeof hook?.command === 'string' && hook.command.startsWith("echo 'Synapse memory:")
+
+/**
+ * Add or refresh a UserPromptSubmit hook in Claude Code's user settings.json
+ * that reminds Claude to use Synapse with every prompt. Other settings and
+ * hooks are kept; a file that is not valid JSON is left alone.
+ */
+export function setupClaudeHook({ file, name = 'synapse', dryRun = false }) {
+  let settings = {}
+  if (existsSync(file)) {
+    const text = readFileSync(file, 'utf8')
+    try {
+      settings = text.trim() ? JSON.parse(text) : {}
+    } catch (error) {
+      return { status: 'error', detail: `${file} is not valid JSON, left unchanged (${error.message})` }
+    }
+    if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { status: 'error', detail: `${file} is not a JSON object, left unchanged` }
+  }
+  const command = hookCommand(name)
+  const hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {}
+  const groups = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : []
+  const ours = groups.flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])).filter(isSynapseHook)
+  if (ours.length === 1 && ours[0].command === command) return { status: 'unchanged', detail: file }
+  if (dryRun) return { status: 'would-add', detail: file }
+  // Drop any older Synapse hook (an earlier wording), keep everyone else's.
+  const kept = groups
+    .map((group) => (Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((hook) => !isSynapseHook(hook)) } : group))
+    .filter((group) => !Array.isArray(group?.hooks) || group.hooks.length)
+  settings.hooks = { ...hooks, UserPromptSubmit: [...kept, { hooks: [{ type: 'command', command }] }] }
+  writeKeepingBackup(file, `${JSON.stringify(settings, null, 2)}\n`)
+  return { status: ours.length ? 'replaced' : 'added', detail: file }
 }
 
 /**
@@ -262,6 +318,7 @@ export function runInit(options = {}) {
     dryRun = false,
     force = false,
     claudeMd = true,
+    hook = true,
     run = defaultRun,
     server = serverCommand(),
   } = options
@@ -298,10 +355,15 @@ export function runInit(options = {}) {
     const ready = ['added', 'replaced', 'unchanged', 'would-add'].includes(result.status)
     if (claudeMd && detected && ready) {
       if (client.id === 'claude-code') {
-        results.push({ id: 'claude-md', name: 'CLAUDE.md', ...setupClaudeMd({ home: options.home, name, dryRun }) })
+        results.push({ id: 'claude-md', name: 'CLAUDE.md', ...setupClaudeMd({ file: client.claudeMd, name, dryRun }) })
       } else if (client.note) {
         results.push({ id: `${client.id}-note`, name: client.note.label, ...setupNote({ file: client.note.file, tools: client.note.tools, frontMatter: client.note.frontMatter, name, dryRun }) })
       }
+    }
+    // The note can be skipped or lost in a long session; a hook reminds
+    // Claude Code with every prompt.
+    if (client.id === 'claude-code' && hook && detected && ready) {
+      results.push({ id: 'claude-hook', name: 'Claude Code hook', ...setupClaudeHook({ file: client.settings, name, dryRun }) })
     }
   }
   return { server, results }
@@ -322,7 +384,7 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   lines.push(`  server: ${server.command} ${server.args.join(' ')}`, '')
   for (const result of results) {
     const mark = { added: '✓', replaced: '✓', unchanged: '✓', 'would-add': '•', skipped: '!', error: '✗', 'not-found': '–' }[result.status]
-    lines.push(`  ${mark} ${result.name.padEnd(15)} ${LABEL[result.status]}${result.detail ? `  ${result.detail}` : ''}`)
+    lines.push(`  ${mark} ${result.name.padEnd(17)} ${LABEL[result.status]}${result.detail ? `  ${result.detail}` : ''}`)
   }
   const changed = results.some((result) => ['added', 'replaced'].includes(result.status))
   lines.push('')

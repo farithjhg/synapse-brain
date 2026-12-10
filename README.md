@@ -35,6 +35,8 @@ It finds Claude Code, Claude Desktop, Cursor, Windsurf, GitHub Copilot (VS Code 
 
 For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. Copilot gets the same note in `~/.copilot/copilot-instructions.md`, Codex in `~/.codex/AGENTS.md`, and Kiro in an always-included steering file, `~/.kiro/steering/synapse.md`. Each note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip them with `--no-claude-md`.
 
+Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`.
+
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
 **From source** (before the package is on npm, or to hack on it): needs Node 22.5 or newer, nothing to install.
@@ -98,7 +100,7 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 ## Command line
 
 ```bash
-synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md]   # set up local agent apps
+synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
 synapse cloud                                          # online multi-user server

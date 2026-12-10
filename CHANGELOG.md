@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.4
+
+- **`init` adds a Claude Code hook that reminds Claude to use memory with every prompt.** The CLAUDE.md note is read once, at the start of a session, and fresh sessions still skipped memory in about 1 task in 10; in a long session it fades further. `init` now adds a `UserPromptSubmit` hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) whose output, a one-line reminder to recall the user's preferences and the project's conventions before starting and to remember durable facts, Claude sees with each message. It is a single-quoted `echo`, so no process starts on every prompt. Your other settings and hooks are kept, the old file is copied to `settings.json.bak`, an invalid file is left alone, and rerunning `init` refreshes the hook instead of adding a second one. `--no-hook` skips it.
+- `init` honours `CLAUDE_CONFIG_DIR` for the CLAUDE.md note too.
+
 ## 0.2.3
 
 - **`init` sets up GitHub Copilot, Codex and Kiro.** Copilot (in VS Code and the CLI) gets Synapse in `~/.copilot/mcp-config.json` (or `$COPILOT_HOME`) and the memory note in `~/.copilot/copilot-instructions.md`; it is found through `~/.copilot` or a VS Code install. Kiro gets Synapse in `~/.kiro/settings/mcp.json` and the note in an always-included steering file, `~/.kiro/steering/synapse.md`. Codex (CLI and IDE extension) gets a `[mcp_servers.synapse]` table in `~/.codex/config.toml` (or `$CODEX_HOME`), with the rest of the file left as it was, and the note in `~/.codex/AGENTS.md`. `--client copilot|codex|kiro` picks them; `--no-claude-md` now skips every note.
