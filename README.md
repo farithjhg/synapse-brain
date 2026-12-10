@@ -114,7 +114,7 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 ## Command line
 
 ```bash
-synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook]   # set up local agent apps
+synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook] [--dashboard-at-login]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
 synapse cloud                                          # online multi-user server
