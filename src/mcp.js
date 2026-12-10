@@ -32,7 +32,7 @@ What to remember (call remember with a self-contained question and a complete an
 
 A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
 
-After using a recalled fact, call feedback with its id: helpful, wrong or outdated. outdated takes it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+After recall returns a fact, call feedback with its id: helpful (it was right and you used it), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). outdated takes it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
 
 const textResult = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -192,12 +192,12 @@ const TOOLS = [
     name: 'feedback',
     title: 'Rate a recalled fact',
     description:
-      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated takes it out of recall at once and keeps it as history (a person can restore it from review).',
+      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated takes it out of recall at once and keeps it as history (a person can restore it from review); irrelevant says the fact was not what this task needed, and changes nothing about it.',
     inputSchema: {
       type: 'object',
       properties: {
         id: { type: 'string', description: 'Fact id (n_...) from recall.' },
-        verdict: { type: 'string', enum: ['helpful', 'wrong', 'outdated'] },
+        verdict: { type: 'string', enum: ['helpful', 'wrong', 'outdated', 'irrelevant'] },
         note: { type: 'string', description: 'Optional: what was wrong, or the right answer.' },
         query: { type: 'string', description: 'Optional: the question it was recalled for.' },
       },

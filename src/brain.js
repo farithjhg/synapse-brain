@@ -978,7 +978,7 @@ export class Brain {
           ]
         : [{ id: neuron.id, question: preview(neuron.question, 120) }],
       sharedEntities: shared,
-      feedback: neuron.feedback ?? { helpful: 0, wrong: 0, outdated: 0 },
+      feedback: neuron.feedback ?? { helpful: 0, wrong: 0, outdated: 0, irrelevant: 0 },
     }
   }
 
@@ -2035,7 +2035,7 @@ export class Brain {
     return result
   }
 
-  /** Record helpful / wrong / outdated feedback on a fact. */
+  /** Record helpful / wrong / outdated / irrelevant feedback on a fact. */
   feedback(input = {}) {
     return recordFeedback(this, input)
   }

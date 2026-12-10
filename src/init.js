@@ -259,7 +259,7 @@ export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', '
  * a long one; this reminder arrives with each message.
  */
 export function hookReminder(name = 'synapse') {
-  return `Synapse memory: before you start on this message, call mcp__${name}__recall or mcp__${name}__search for the preferences of the user and the conventions, decisions and people of this project that apply. When you learn a durable fact, call mcp__${name}__remember.`
+  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call mcp__${name}__recall or mcp__${name}__search for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call mcp__${name}__remember.`
 }
 
 /**

@@ -23,7 +23,7 @@ export const CURATION_DEFAULTS = {
 
 /** The curation policies, shared with the settings validator. */
 export const POLICY_VALUES = Object.freeze(['apply', 'review', 'discard'])
-export const FEEDBACK_VERDICTS = new Set(['helpful', 'wrong', 'outdated'])
+export const FEEDBACK_VERDICTS = new Set(['helpful', 'wrong', 'outdated', 'irrelevant'])
 
 export function policy(config, kind) {
   const value = config.curation?.[kind] ?? CURATION_DEFAULTS[kind]
@@ -287,7 +287,7 @@ export function feedback(brain, input = {}) {
   const store = brain.store
   const id = String(input.id ?? '')
   const verdict = String(input.verdict ?? '')
-  if (!FEEDBACK_VERDICTS.has(verdict)) throw new Error('verdict must be helpful, wrong or outdated')
+  if (!FEEDBACK_VERDICTS.has(verdict)) throw new Error('verdict must be helpful, wrong, outdated or irrelevant')
   const neuron = store.getNeuron(id)
   if (!neuron) throw new Error(`no fact with id ${id}`)
   const now = Date.now()
@@ -296,13 +296,18 @@ export function feedback(brain, input = {}) {
   let patch
   if (verdict === 'helpful') {
     patch = { strength: clamp(neuron.strength + 0.12 * (1 - neuron.strength)), confidence: clamp(neuron.confidence + 0.05) }
+  } else if (verdict === 'irrelevant') {
+    // The fact may well be right; it was recalled for a task that did not
+    // need it. That is the recall's miss, not the fact's: nothing changes,
+    // and the verdict is kept (with its query) to show which recalls miss.
+    patch = null
   } else {
     patch = { strength: clamp(neuron.strength * 0.6), confidence: clamp(neuron.confidence * 0.7) }
   }
-  store.updateNeuron(id, { ...patch, updatedAt: neuron.updatedAt })
+  if (patch) store.updateNeuron(id, { ...patch, updatedAt: neuron.updatedAt })
   let proposal = null
   let retired = null
-  const counts = store.feedbackCounts().get(id) ?? { helpful: 0, wrong: 0, outdated: 0 }
+  const counts = store.feedbackCounts().get(id) ?? { helpful: 0, wrong: 0, outdated: 0, irrelevant: 0 }
   if (verdict === 'outdated') {
     // An outdated fact must stop answering now, not just weigh less: take it
     // out of recall, keep it as history, and (by default) let a person undo it.
@@ -339,13 +344,13 @@ export function feedback(brain, input = {}) {
     id,
     verdict,
     feedback: counts,
-    strength: Number(patch.strength.toFixed(3)),
+    strength: Number((patch?.strength ?? neuron.strength).toFixed(3)),
     proposal,
     ...(retired ? { retired: true, historyId: retired.id, note: 'Out of recall now; kept as history.' } : {}),
   }
 }
 
-/** Score multiplier from feedback: facts marked wrong more than helpful rank lower. */
+/** Score multiplier from feedback: facts marked wrong more than helpful rank lower. Irrelevant does not count. */
 export function feedbackFactor(counts) {
   if (!counts) return 1
   const net = counts.wrong + counts.outdated - counts.helpful
