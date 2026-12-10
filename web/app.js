@@ -521,7 +521,8 @@ function renderDetail(neuron) {
 
   card.append(el('p', 'detail-q', neuron.question))
   card.append(el('p', 'detail-a', neuron.answer))
-  if (neuron.taught) card.append(el('p', 'detail-taught', `taught ${neuron.taught}`))
+  const where = neuron.project && neuron.project !== 'global' ? `project ${neuron.project}` : 'global'
+  if (neuron.taught) card.append(el('p', 'detail-taught', `taught ${neuron.taught} · ${where}`))
 
   const grid = el('div', 'meta-grid')
   const cells = [

@@ -202,7 +202,7 @@ export async function handleApi(request, response, { brain, config, url, pathnam
     return true
   }
   if (pathname === '/api/search' && request.method === 'GET') {
-    json(response, 200, await brain.search(url.searchParams.get('q') ?? '', { limit: Number(url.searchParams.get('limit') ?? 20) }))
+    json(response, 200, await brain.search(url.searchParams.get('q') ?? '', { limit: Number(url.searchParams.get('limit') ?? 20), allProjects: true }))
     return true
   }
   if (pathname === '/api/episodes' && request.method === 'GET') {

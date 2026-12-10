@@ -21,6 +21,7 @@ const { startHttpServer } = await import('./http.js')
 const { startMcpServer } = await import('./mcp.js')
 const { formatInit, runInit } = await import('./init.js')
 const { loadDemo } = await import('./demo.js')
+const { projectOfFolder } = await import('./project.js')
 
 const { version: PKG_VERSION } = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
@@ -49,6 +50,7 @@ Usage:
 
 Environment:
   SYNAPSE_HOME    folder for config.json and data/ (default: ~/.synapse)
+  SYNAPSE_PROJECT project for new facts and recall (default: the git repository of the current folder)
   BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
   BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
   PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)
@@ -101,7 +103,10 @@ async function main() {
   }
 
   const config = loadConfig()
-  const brain = new Brain({ config })
+  // The project is the git repository the agent app started Synapse in
+  // (Claude Code starts it in the folder it runs in); SYNAPSE_PROJECT names
+  // one for apps that start it elsewhere.
+  const brain = new Brain({ config, project: process.env.SYNAPSE_PROJECT || projectOfFolder(process.cwd()) })
   let http = null
 
   const shutdown = () => {

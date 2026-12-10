@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.3.0
+
+**Memory per project.** Upgrading changes nothing at first: every fact stored before 0.3 is global, and outside a git repository everything stays global.
+
+- **Facts belong to a project or are global.**
+  - A project is the git repository Synapse runs in, named by its remote (`github.com/owner/repo`), so every clone shares one memory. A repository without a remote is named by its folder.
+  - Claude Code starts Synapse in the folder `claude` runs in, so it needs no setup. Other apps can set `SYNAPSE_PROJECT`, or the agent can pass `project` (a folder path or remote URL) to `recall`, `remember` and `search`.
+- **`remember` takes `scope`** (`project` or `global`).
+  - Without it, a fact about the user ("the user", a preference) is global, and any other fact taught in a project belongs to that project. "How do I run the tests?" counts as a project question.
+  - The result says where a fact went, and how to move it to global: remember it with `scope: "global"` and `replaces`.
+  - Corrections, merges and look-alikes stay within one scope. A project fact that repeats a global fact word for word confirms the global one instead of copying it.
+- **Recall answers only from the current project and global facts.**
+  - Two projects can answer the same question differently, and neither is flagged as a contradiction.
+  - A project fact overrides a global fact with the same question. `basis.overrides` names the global fact it overrides.
+  - A close fact from another project never answers. It is listed under `otherProjects`, so the agent can check whether it holds here too.
+- **`search` looks at the current project and global facts.** `allProjects` searches them all. The memory map and its search show every project, and a fact's card says which project it belongs to. `stats` counts facts per project.
+- ABCD results are unchanged, with or without a project.
+
 ## 0.2.5
 
 Nothing to migrate. Rerun `npx synapse-brain@latest init` to get the new hook wording.

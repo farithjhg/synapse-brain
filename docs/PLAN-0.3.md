@@ -6,6 +6,10 @@ Written 10 December 2026, after reading Ownpast 0.8.0's code next to ours. Ownpa
 
 ## 2. Memory per project (the largest gap)
 
+**Status: done in 0.3.0.** Claude Code was checked and starts the MCP server in the folder it runs in. Workspace roots were not used: the folder, `SYNAPSE_PROJECT` and a `project` argument cover the apps. Two changes from the design below:
+- The rule for facts about the user only matches "the user" and preferences. "I" and "my" also matched questions like "How do I deploy?", and on ABCD inside a repository that lowered precision from 77.2% to 75.4%.
+- The review queue does not list facts the rule placed. Each `remember` result says where the fact went and how to move it.
+
 **Problem.** Every fact lives in one pool. When a project A convention is the best match for a question asked in project B, it is returned as the answer. Ownpast avoids this with layers (global, a group of repos, one repo, personal), and shows each repo only its own layers.
 
 **What changes for the user.**

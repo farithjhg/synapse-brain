@@ -146,8 +146,12 @@ const EMPTY = Object.freeze(new Set())
  * Long texts (pasted chats, tickets) are left alone: they always contain
  * unseen words. Returns { asked, stored } or null.
  */
-/** A question about the user, not a project: their preferences and themselves. */
-const ABOUT_THE_USER = /\b(the user|user's|users'|i|i'm|me|my|mine|myself|prefer|prefers|preferred|preference|preferences)\b/i
+/**
+ * A question about the user, not a project: agents phrase these as "the
+ * user" (as the tool guidance asks) or as a preference. "I" and "my" are not
+ * enough: "How do I deploy?" is a question about a project.
+ */
+const ABOUT_THE_USER = /\b(the user|user's|prefer|prefers|preferred|preference|preferences)\b/i
 
 export function subjectSwap(queryWords, queryNames, neuron, idf, answerText = '') {
   const specific = (token) => token.length > 4 && !isGenericWord(token.slice(2))
@@ -1473,7 +1477,7 @@ export class Brain {
 
   /**
    * Where a new fact goes: global, or the project of the call. An agent can say
-   * so with scope; otherwise a fact about the user (a preference, "my", "I")
+   * so with scope; otherwise a fact about the user ("the user", a preference)
    * is global and any other fact taught inside a project belongs to it. A fact
    * kept to its project and missing elsewhere only makes recall say it does not
    * know; a project fact made global would answer in every other project.
@@ -1797,10 +1801,12 @@ export class Brain {
     const unseenIdf = Math.log((Math.max(1, snap.neurons.length) + 1) / 0.5)
     const tags = Array.isArray(options.tags) ? options.tags : []
     const { qVec, semantic } = options
+    const project = options.allProjects ? undefined : this._projectOf(options)
     const key = phraseKey(query)
     const results = []
     for (const neuron of snap.neurons) {
       if (tags.length > 0 && !tags.some((tag) => neuron.tags.includes(tag))) continue
+      if (project !== undefined && neuron.scope && neuron.scope !== project) continue
       const lexical = this._score(neuron, key, words, proper, vector, snap.idf, unseenIdf, now)
       // Words that appear only in the answer still count, a little less.
       const inAnswer = 0.6 * coverage(words, this._answerWords(neuron), snap.idf)
@@ -1817,6 +1823,7 @@ export class Brain {
         tags: neuron.tags,
         hits: neuron.hits,
         source: neuron.source,
+        project: projectLabel(neuron.scope),
       })
     }
     results.sort((a, b) => b.score - a.score)
@@ -1927,15 +1934,21 @@ export class Brain {
     const snap = this._snapshot()
     const tagCounts = new Map()
     let strongest = null
+    const projectCounts = new Map()
     for (const neuron of snap.neurons) {
       for (const tag of neuron.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
       if (!strongest || neuron.strength > strongest.strength) strongest = neuron
+      const label = projectLabel(neuron.scope)
+      projectCounts.set(label, (projectCounts.get(label) ?? 0) + 1)
     }
     const recent = this.store.recentEpisodes(200)
     const dayAgo = Date.now() - DAY_MS
     return {
       brain: {
         name: this.config.brain.name,
+        // The project recall uses here, and how many facts each project holds.
+        project: projectLabel(this.project),
+        projects: [...projectCounts.entries()].sort((x, y) => y[1] - x[1]).map(([project, facts]) => ({ project, facts })),
         dashboardUrl: this.dashboardUrl,
         dbPath: this.config.paths.dbPath,
         uptimeMs: Date.now() - this.startedAt,
