@@ -335,14 +335,16 @@ test('init: the hook command prints the reminder unchanged in sh', { skip: proce
 
 test('init: apps opened from the Dock find Node: npx is saved by full path, with a PATH that has its folder', () => {
   const root = `${sep}home${sep}.npm${sep}_npx${sep}abc${sep}node_modules${sep}synapse-brain`
-  const bin = tempDir()
-  writeFileSync(join(bin, 'npx'), '')
-  const mac = serverCommand({ root, platform: 'darwin', env: { PATH: `/nowhere:${bin}` } })
+  // Paths a Mac would have, checked through a fake file system, so the test
+  // runs the same on a Windows or Linux runner.
+  const bin = join('/', 'opt', 'node', 'bin')
+  const exists = (path) => path === join(bin, 'npx')
+  const mac = serverCommand({ root, platform: 'darwin', env: { PATH: '/nowhere:/opt/node/bin' }, execPath: '/also/nowhere/node', exists })
   assert.equal(mac.command, join(bin, 'npx'))
   assert.deepEqual(mac.args, ['-y', 'synapse-brain', 'mcp'])
   assert.equal(mac.env.PATH, `${bin}:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`)
   // Windows apps get the system PATH; nothing found keeps a bare npx.
-  assert.deepEqual(serverCommand({ root, platform: 'win32', env: { PATH: bin } }), { command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] })
+  assert.deepEqual(serverCommand({ root, platform: 'win32', env: { PATH: '/opt/node/bin' }, exists }), { command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] })
   assert.equal(serverCommand({ root, platform: 'linux', env: { PATH: '/nowhere' }, execPath: '/also/nowhere/node' }).command, 'npx')
 })
 

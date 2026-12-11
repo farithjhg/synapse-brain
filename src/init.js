@@ -18,8 +18,8 @@ export const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 
 const SYSTEM_PATH = ['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin']
 
 /** The first `name` on a PATH string, or null. */
-function onPath(name, pathText, exists) {
-  for (const dir of String(pathText ?? '').split(delimiter)) {
+function onPath(name, pathText, exists, separator = delimiter) {
+  for (const dir of String(pathText ?? '').split(separator)) {
     if (dir && exists(join(dir, name))) return join(dir, name)
   }
   return null
@@ -42,7 +42,8 @@ export function serverCommand({ root = ROOT, execPath = process.execPath, platfo
   if (!viaPackageManager) return { command: execPath, args: [join(root, 'src', 'cli.js'), 'mcp'] }
   const args = ['-y', PACKAGE_NAME, 'mcp']
   if (platform === 'win32') return { command: 'npx', args }
-  const npx = onPath('npx', env.PATH, exists) ?? (exists(join(dirname(execPath), 'npx')) ? join(dirname(execPath), 'npx') : null)
+  // PATH is split as the target platform writes it, not as this one does.
+  const npx = onPath('npx', env.PATH, exists, platform === 'win32' ? ';' : ':') ?? (exists(join(dirname(execPath), 'npx')) ? join(dirname(execPath), 'npx') : null)
   if (!npx) return { command: 'npx', args }
   const binDir = dirname(npx)
   return { command: npx, args, env: { PATH: [binDir, ...SYSTEM_PATH.filter((dir) => dir !== binDir)].join(':') } }
