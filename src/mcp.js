@@ -30,7 +30,7 @@ What to remember (call remember with a self-contained question and a complete an
 - When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
 
-Memory is kept per project. Facts about a project (its conventions, setup, decisions, fixes) belong to that project and answer only there; facts about the user (preferences, people, general rules) are global and answer everywhere. remember picks one for you; pass scope to choose. The project is the git repository Synapse was started in; if you work in another one, pass project with its folder path.
+Memory is kept per project. Facts about a project (its conventions, setup, decisions, fixes) belong to that project and answer only there; facts about the user (preferences, how they want you to work, people, general rules) are global and answer everywhere. remember picks one for you; pass scope to choose, and pass scope "global" for a fact about the user or how they want you to work. The project is the git repository Synapse was started in; if you work in another one, pass project with its folder path.
 
 A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
 
@@ -94,7 +94,7 @@ const TOOLS = [
         scope: {
           type: 'string',
           enum: ['project', 'global'],
-          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes). global: holds everywhere (the user\'s preferences, people, general rules). Default: global for facts about the user, otherwise the current project.',
+          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes). global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
         },
         project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         replaces: {

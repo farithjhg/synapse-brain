@@ -205,3 +205,17 @@ test('project: the MCP tools take project and scope', async () => {
     brain.close()
   }
 })
+
+test('a fact about how the user wants to work is global, asked by name or tagged as a preference', () => {
+  const brain = new Brain({ config: testConfig(tempDir()), project: 'github.com/acme/bi' })
+  try {
+    const byName = brain.remember({ question: 'How does Farith want the assistant to handle requests (scope discipline)?', answer: 'Do exactly what was asked and wait for an explicit request.', tags: ['work'] })
+    const tagged = brain.remember({ question: 'Commit message language?', answer: 'English.', tags: ['preferences', 'work'] })
+    const projectFact = brain.remember({ question: 'What does pytest need to run here?', answer: 'The DB container up.', tags: ['work'] })
+    assert.equal(brain.store.getNeuron(byName.id).scope, '')
+    assert.equal(brain.store.getNeuron(tagged.id).scope, '')
+    assert.equal(brain.store.getNeuron(projectFact.id).scope, 'github.com/acme/bi')
+  } finally {
+    brain.close()
+  }
+})

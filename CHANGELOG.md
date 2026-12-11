@@ -8,7 +8,7 @@
   - A project is the git repository Synapse runs in, named by its remote (`github.com/owner/repo`), so every clone shares one memory. A repository without a remote is named by its folder.
   - Claude Code starts Synapse in the folder `claude` runs in, so it needs no setup. Other apps can set `SYNAPSE_PROJECT`, or the agent can pass `project` (a folder path or remote URL) to `recall`, `remember` and `search`.
 - **`remember` takes `scope`** (`project` or `global`).
-  - Without it, a fact about the user ("the user", a preference) is global, and any other fact taught in a project belongs to that project. "How do I run the tests?" counts as a project question.
+  - Without it, a fact about the user is global: one that says "the user", a preference, or how they want the assistant to work ("How does Ana want the assistant to handle requests?"), or one tagged `preferences`. Any other fact taught in a project belongs to that project. "How do I run the tests?" counts as a project question.
   - The result says where a fact went, and how to move it to global: remember it with `scope: "global"` and `replaces`.
   - Corrections, merges and look-alikes stay within one scope. A project fact that repeats a global fact word for word confirms the global one instead of copying it.
 - **Recall answers only from the current project and global facts.**

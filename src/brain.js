@@ -152,7 +152,9 @@ const EMPTY = Object.freeze(new Set())
  * user" (as the tool guidance asks) or as a preference. "I" and "my" are not
  * enough: "How do I deploy?" is a question about a project.
  */
-const ABOUT_THE_USER = /\b(the user|user's|prefer|prefers|preferred|preference|preferences)\b/i
+const ABOUT_THE_USER = /\b(the user|user's|prefer|prefers|preferred|preference|preferences|the assistant)\b|\bdoes \w+ (want|like)\b/i
+// Tags an agent puts on a fact about the user, not about the project.
+const USER_TAGS = new Set(['preference', 'preferences', 'user', 'personal', 'people', 'person'])
 
 export function subjectSwap(queryWords, queryNames, neuron, idf, answerText = '') {
   const specific = (token) => token.length > 4 && !isGenericWord(token.slice(2))
@@ -1562,7 +1564,10 @@ export class Brain {
       }
     }
     if (asked === 'project') return { scope: project, scopeNote: null }
-    if (ABOUT_THE_USER.test(question)) return { scope: '', scopeNote: null }
+    // A fact about the user (asked about them by name too: "How does Ana want
+    // the assistant to ...?", or tagged as a preference) holds everywhere.
+    const tags = Array.isArray(input.tags) ? input.tags : []
+    if (ABOUT_THE_USER.test(question) || tags.some((tag) => USER_TAGS.has(String(tag).trim().toLowerCase()))) return { scope: '', scopeNote: null }
     return {
       scope: project,
       scopeNote: `Stored for project ${projectLabel(project)}: it will not answer in other projects. If it holds everywhere, remember it again with scope "global" and replaces set to this fact's id.`,
