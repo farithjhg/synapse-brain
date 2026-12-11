@@ -111,12 +111,54 @@ Written 10 December 2026, after reading Ownpast 0.8.0's code next to ours. Ownpa
 - `inferred` starts lower than `user`.
 - `irrelevant` feedback changes nothing.
 
+## 5. A wrong fact stops answering at once
+
+Added 11 December 2026, after a comment on Ownpast: "The ones that misled should get deleted, not just ranked lower, or they'll come back on the next similar prompt."
+
+**Problem.** `outdated` already takes a fact out of recall at once. `wrong` does not: with the default policy (`wrongFeedback: 'review'`) it only cuts strength (×0.6) and confidence (×0.7) and queues a proposal. Until someone reviews it, the fact still answers recall, and a similar question can bring it back.
+
+**Design.**
+
+- `wrong` works like `outdated`. The fact leaves recall at once and is kept as history.
+- The review proposal now undoes, not confirms. Apply keeps it retired. Discard restores it, for the case where an agent marked a right fact as wrong.
+- Don't delete it outright. History with undo covers an agent's mistake, and the fact still stops answering.
+- `wrongFeedback: 'apply'` keeps today's meaning: retire with no proposal. A new value `'rank'` keeps the old behaviour (lower the fact, queue a review) for anyone who wants it.
+
+**Tests.**
+
+- After `wrong`, recall no longer returns the fact, but search with history does.
+- Discarding the proposal restores the fact with its scope and strength.
+- `wrongFeedback: 'rank'` gives the old behaviour.
+
+## 6. A fact that keeps helping becomes a rule
+
+Added 11 December 2026, from the same comment: "If a memory keeps getting recalled and keeps helping, I'd stop treating it as a memory and turn it into a hook, lint rule, or test. Then it applies every time instead of depending on retrieval."
+
+**Problem.** A `helpful` verdict only raises a fact's strength. A fact that helped twenty times still depends on the agent calling recall and on the search finding it.
+
+**Design.**
+
+- **When a fact qualifies.** At least 5 `helpful` verdicts, no `wrong` or `outdated`, and taught at least 2 weeks ago. The exact numbers are settled on real feedback. The dream step queues a proposal of a new kind, `promote`.
+- **Two kinds of rule.**
+  - A convention or preference ("use pnpm", "commit messages in English"). Applying the proposal writes it as one line in a marked Synapse section of the project's `CLAUDE.md` or `AGENTS.md`, or the global one for a global fact. `init` already writes these files.
+  - Something code can check (a format, a forbidden import). The proposal suggests a lint rule or a test, and the agent writes it. Synapse writes no code itself.
+- **After promotion.** The fact is marked `promoted`. Recall no longer returns it, since the rules file already says it. Search still finds it. If the line is removed from the file, the fact is restored.
+- **Always a proposal, never automatic.** Each line in `CLAUDE.md` costs context in every session. Only facts that apply to almost every task in that project belong there. The person decides.
+
+**Tests.**
+
+- A fact with enough `helpful` and no `wrong` gets a `promote` proposal. One with a `wrong` does not.
+- Applying it writes the line once, inside the Synapse section, and keeps the rest of the file.
+- A promoted fact is not returned by recall.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
 2. **0.3.0:** memory per project (item 2). The other two depend on it: the hook uses the project, and facts about code lose trust faster.
-3. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
-4. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
+3. **0.3.x:** a wrong fact stops answering at once (item 5). It is the smallest change, and it fixes a real gap.
+4. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
+5. **0.3.x:** a fact that keeps helping becomes a rule (item 6). It needs a few weeks of `helpful` verdicts first.
+6. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
 
 ## What we don't copy
 
