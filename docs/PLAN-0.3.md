@@ -152,13 +152,68 @@ Added 11 December 2026, from the same comment: "If a memory keeps getting recall
 - A promoted fact still answers recall, marked with its file.
 - Deleting its line demotes it; forgetting or retiring it removes the line.
 
+## 7. From an outside review (11 December 2026)
+
+Another LLM reviewed the product and listed eight points. Each was checked against the code. Two were wrong or out of date:
+
+- **"`remember` with the same question is a silent last-write-wins."** Not true: a corrected answer keeps the earlier one in history, with its date and the reason `corrected`, and the `history` tool shows it.
+- **"Keyword mode drops precision from 86% to 53%."** The numbers are wrong. On ABCD, keyword mode is right 77% of the time when it answers, but it answers only 6% of the time (57% with embeddings). It fails safe: it says "don't know" far more often, not the wrong thing.
+
+Hosting an instance for non-developers, OAuth and the limits of the online mode are product decisions for a public launch, not defects. They stay out of this plan.
+
+The rest holds. In order:
+
+### 7a. A personal-memory benchmark, in English and Spanish
+
+**Problem.** Abstention is the main promise, and its thresholds (`marginThreshold` 0.022, `semanticFloor` 0.5) were tuned on ABCD: routing to 55 procedures. In personal memory most facts are unique. With no rival that gives a different answer, the margin decides nothing and only the absolute floor is left, the weaker check. Nobody has measured how often Synapse says "I know" when it doesn't there. Nothing has been measured in Spanish either.
+
+**Design.**
+
+- A small set of personal facts (preferences, conventions, people, decisions), each with questions that it answers, paraphrased, and questions that it doesn't answer but look close.
+- The same set in English and in Spanish.
+- Measured per language and per mode (keywords, embeddings):
+  - abstention: a question with an answer gets "don't know";
+  - confusion: a question with no answer gets one, or a question gets the wrong fact.
+- A script next to `scripts/abcd-mcp-eval.mjs`, run through the real MCP server.
+
+**Decision.** Change the thresholds only if this set shows a problem, and keep ABCD's numbers next to it so neither gets worse unnoticed.
+
+### 7b. Dream never deletes without history
+
+**Problem.** Dream prunes a fact with `deleteNeuron`: no history, no undo. It is the only path besides `forget` that leaves nothing behind. The risk is small (dream runs only when asked, and prunes only facts never recalled whose strength fell under 0.06, about 220 consolidations from the start), but it breaks the promise that every change can be undone.
+
+**Design.** Prune by retiring the fact to history with reason `pruned`, so it can be found and restored. The dream report keeps its `prunedNeurons` count.
+
+**Tests.** A pruned fact is in history and `restore` brings it back.
+
+### 7c. Keyword mode is visible where people look
+
+**Problem.** When Ollama is not running, recall falls back to keywords. The Config page says so, and each answer carries `basis.scoring`, but the memory map's main page doesn't. A person can think they have recall by meaning and get keywords, which answer about a tenth as often.
+
+**Design.** A banner on the main page while recall uses keywords, with the same hint the Config page gives (install Ollama and pull the model, or start it).
+
+### 7d. Say what "doesn't make things up" covers
+
+**Problem.** The README says "your AI asks you instead of guessing". Synapse can't promise that: when memory says "don't know", the agent may still answer from what it knows and guess.
+
+**Design.** Say what memory guarantees: it never gives a fact nobody taught it, and when it doesn't know, it says so. Whether the agent then asks or guesses is up to the agent. Check the README, the MCP instructions and the launch kit for the same claim.
+
+### 7e. Spanish in keyword mode
+
+**Problem.** Keyword mode has English stopwords and an English stemmer only. In Spanish, "que", "de", "la" or "para" count as content words, and "despliegue" and "desplegar" don't meet. Keyword recall in Spanish is weaker than any published number.
+
+**Design.** Add Spanish stopwords and light Spanish stemming. Measure the gain with 7a's Spanish set before and after. ABCD must stay the same.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
 2. **0.3.0:** memory per project (item 2). The other two depend on it: the hook uses the project, and facts about code lose trust faster.
 3. **0.3.0:** a wrong fact stops answering at once (item 5) and a fact that keeps helping becomes a rule (item 6), both added before the release. The promotion thresholds (5 helpful, 14 days) get tuned on real feedback.
-4. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
-5. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
+4. **0.3.1:** dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d). All three are small.
+5. **0.3.x:** the personal-memory benchmark in English and Spanish (7a). It comes before any threshold change, and before trust that grows changes which facts may answer.
+6. **0.3.x:** Spanish in keyword mode (7e), measured with 7a's Spanish set.
+7. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
+8. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
 
 ## What we don't copy
 
