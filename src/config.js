@@ -33,6 +33,10 @@ export const DEFAULTS = {
     pruneSynapseBelow: 0.08,
     pruneAfterDays: 14,
     maxAutoLinksPerDream: 200,
+    // A fact helpful this many times, never marked wrong or outdated, and
+    // taught at least this many days ago is offered as a standing rule.
+    promoteAfterHelpful: 5,
+    promoteAfterDays: 14,
   },
   retrieval: {
     answerThreshold: 0.65,

@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.3.0
+
+**Memory per project.** Upgrading changes nothing at first: every fact stored before 0.3 is global, and outside a git repository everything stays global.
+
+- **Facts belong to a project or are global.**
+  - A project is the git repository Synapse runs in, named by its remote (`github.com/owner/repo`), so every clone shares one memory. A repository without a remote is named by its folder.
+  - Claude Code starts Synapse in the folder `claude` runs in, so it needs no setup. Other apps can set `SYNAPSE_PROJECT`, or the agent can pass `project` (a folder path or remote URL) to `recall`, `remember` and `search`.
+- **`remember` takes `scope`** (`project` or `global`).
+  - Without it, a fact about the user is global: one that says "the user", a preference, or how they want the assistant to work ("How does Ana want the assistant to handle requests?"), or one tagged `preferences`. Any other fact taught in a project belongs to that project. "How do I run the tests?" counts as a project question.
+  - The result says where a fact went, and how to move it to global: remember it with `scope: "global"` and `replaces`.
+  - Corrections, merges and look-alikes stay within one scope. A project fact that repeats a global fact word for word confirms the global one instead of copying it.
+- **Recall answers only from the current project and global facts.**
+  - Two projects can answer the same question differently, and neither is flagged as a contradiction.
+  - A project fact overrides a global fact with the same question. `basis.overrides` names the global fact it overrides.
+  - A close fact from another project never answers. It is listed under `otherProjects`, so the agent can check whether it holds here too.
+- **`search` looks at the current project and global facts.** `allProjects` searches them all. The memory map and its search show every project, and a fact's card says which project it belongs to. `stats` counts facts per project.
+- ABCD results are unchanged, with or without a project.
+- **Fixed: Synapse could stop starting after a restart.**
+  - Apps opened from the Dock, Spotlight or a desktop menu don't get the terminal's PATH. With Node from nvm, Homebrew or Volta, they couldn't find `npx`, so Synapse never started.
+  - On macOS and Linux, `init` now saves the full path to `npx` and a `PATH` with Node's folder in every app's entry: Claude Code, Claude Desktop, Cursor, Windsurf, Copilot, Codex and Kiro. The folder comes from your PATH, not from the resolved binary, so `brew upgrade` doesn't break it.
+  - Run `npx synapse-brain@latest init` again to update.
+- **`init` updates entries an earlier version wrote, without `--force`.** It also leaves Claude Code alone when its entry is already right; before, a second run reported "skipped". `--force` is now only needed to replace someone else's `synapse` entry.
+- **A fact marked `wrong` stops answering at once.** Before, it only lost weight and waited in Review, so a similar question could bring it back until someone looked. Now it leaves recall at once and is kept as history, like `outdated`. In Review, apply confirms it and discard restores it as it was. `curation.wrongFeedback: "discard"` keeps the old way (lower its weight only); `"apply"` retires it with nothing to review. Dream no longer flags a fact for repeated wrong marks: a live fact with wrong marks is one a person restored.
+- **A fact that keeps helping is offered as a standing rule.** Helpful 5 times, never marked wrong or outdated, taught 2 weeks ago or more: dream queues a `promote` proposal. Applying it writes one line into a marked section of the project's `CLAUDE.md` (or its `AGENTS.md`), or `~/.claude/CLAUDE.md` for a global fact, so it applies every time without recall. Recall still answers it for other apps, and the fact's card shows the file. Deleting the line makes it a memory again; forgetting the fact, or marking it wrong or outdated, removes the line. Offered once per fact; never in cloud mode. Thresholds: `brain.promoteAfterHelpful`, `brain.promoteAfterDays`.
+- Both come from a comment on Ownpast: delete what misled, and turn what keeps helping into something that applies every time.
+- **`init --dashboard-at-login` keeps the memory map running from login.** It installs a launchd agent on macOS, a systemd user service on Linux, or a hidden Startup item on Windows, each running `synapse serve`, and starts it now. It's opt-in; `init` prints how to remove it.
+
 ## 0.2.5
 
 Nothing to migrate. Rerun `npx synapse-brain@latest init` to get the new hook wording.

@@ -16,7 +16,7 @@ import {
   wordTokens,
 } from './embed.js'
 import { EventEmitter } from 'node:events'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { askLLM, llmStatus } from './llm.js'
 import {
   enrich,
@@ -33,6 +33,8 @@ import {
 import { DEFAULTS as CONFIG_DEFAULTS, loadConfig, resolveApiKey } from './config.js'
 import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, writeConfigFile } from './settings-store.js'
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
+import { projectLabel, resolveProject } from './project.js'
+import { addRule, globalRulesFile, hasRule, removeRule, rulesFileFor } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
 const DAY_MS = 86_400_000
@@ -145,6 +147,15 @@ const EMPTY = Object.freeze(new Set())
  * Long texts (pasted chats, tickets) are left alone: they always contain
  * unseen words. Returns { asked, stored } or null.
  */
+/**
+ * A question about the user, not a project: agents phrase these as "the
+ * user" (as the tool guidance asks) or as a preference. "I" and "my" are not
+ * enough: "How do I deploy?" is a question about a project.
+ */
+const ABOUT_THE_USER = /\b(the user|user's|prefer|prefers|preferred|preference|preferences|the assistant)\b|\bdoes \w+ (want|like)\b/i
+// Tags an agent puts on a fact about the user, not about the project.
+const USER_TAGS = new Set(['preference', 'preferences', 'user', 'personal', 'people', 'person'])
+
 export function subjectSwap(queryWords, queryNames, neuron, idf, answerText = '') {
   const specific = (token) => token.length > 4 && !isGenericWord(token.slice(2))
   const asked = [...queryWords].filter(specific)
@@ -321,6 +332,26 @@ export class Brain {
     // Live activity for the dashboard (recall, remember, feedback, review, dream).
     this.events = new EventEmitter()
     this.events.setMaxListeners(64)
+    // The project this process works in (the git repository an agent app
+    // started Synapse in), or null: then every fact is global. A call can name
+    // another project with `project`.
+    this.project = options.project ? resolveProject(options.project) : null
+    // Where the project lives on this computer, so a fact that keeps helping
+    // can be written into its CLAUDE.md or AGENTS.md as a standing rule.
+    if (this.project && options.projectRoot) {
+      try {
+        this.store.metaSet(`project_root:${this.project}`, options.projectRoot)
+      } catch {
+        // A read-only memory still works; it just can't offer promotions here.
+      }
+    }
+    // A hosted memory (cloud mode) has no files of the user's to write to.
+    this.rulesFiles = options.rulesFiles !== false
+  }
+
+  /** The project of a call: the one it names ('global' for none), else this process's. */
+  _projectOf(options = {}) {
+    return options.project !== undefined && options.project !== null ? resolveProject(options.project) : this.project
   }
 
   /** The key in use: one saved from the dashboard wins over config.json and the environment. */
@@ -669,14 +700,20 @@ export class Brain {
     }
     const weight = Math.min(1, Math.max(0, Number(this.embedder.options.weight ?? 0.85)))
 
+    // Only this project's facts and global ones may answer; another
+    // project's facts are scored apart, to point at them when nothing answers.
+    const project = this._projectOf(options)
+    const visible = (neuron) => !neuron?.scope || neuron.scope === project
     const scores = new Map()
+    const elsewhere = []
     for (const neuron of this._recallCandidates(snap, words, semantic, qVec)) {
       const lexical = this._score(neuron, qKey, words, proper, vector, idf, unseenIdf, now)
       const vec = semantic?.get(neuron.id)
       const score = vec && lexical < 1
         ? weight * cosine(qVec, vec) * feedbackFactor(neuron.feedback) + (1 - weight) * lexical
         : lexical
-      scores.set(neuron.id, score)
+      if (visible(neuron)) scores.set(neuron.id, score)
+      else elsewhere.push({ neuron, score })
     }
 
     // One hop of spreading activation: a strongly matched neuron activates its
@@ -694,6 +731,7 @@ export class Brain {
     const shown = new Map()
     for (const [seedId, seedScore] of seeds) {
       for (const edge of snap.adjacency.get(seedId) ?? []) {
+        if (!visible(snap.byId.get(edge.other))) continue
         const spread = seedScore * edge.weight * 0.55
         const previous = scores.get(edge.other) ?? 0
         if (!shown.has(edge.other) || spread > shown.get(edge.other).spread) shown.set(edge.other, { from: seedId, relation: edge.synapse.relation, spread })
@@ -717,10 +755,27 @@ export class Brain {
       .slice(0, 12)
       .map(([to, info]) => ({ from: info.from, to, relation: info.relation }))
 
+    // A project fact overrides a global fact with the same question.
+    const projectKeys = new Set()
+    for (const id of scores.keys()) {
+      const neuron = snap.byId.get(id)
+      if (!neuron?.scope) continue
+      projectKeys.add(neuron.phraseKey)
+      for (const alias of neuron.aliasKeys ?? []) projectKeys.add(alias)
+    }
+    const overridden = []
     const ranked = [...scores.entries()]
       .map(([id, score]) => ({ neuron: snap.byId.get(id), score }))
-      .filter((entry) => entry.neuron && entry.score > 0.05)
-      .sort((a, b) => b.score - a.score)
+      .filter((entry) => {
+        if (!entry.neuron || entry.score <= 0.05) return false
+        if (!entry.neuron.scope && projectKeys.has(entry.neuron.phraseKey)) {
+          overridden.push(entry.neuron.id)
+          return false
+        }
+        return true
+      })
+      // On a tie, the project's own fact comes first.
+      .sort((a, b) => b.score - a.score || (b.neuron.scope ? 1 : 0) - (a.neuron.scope ? 1 : 0))
 
     const threshold = Number(options.minScore != null ? options.minScore : this.config.retrieval.answerThreshold)
     const topK = Math.max(1, Math.min(20, Number(options.topK ?? this.config.retrieval.topK)))
@@ -733,7 +788,10 @@ export class Brain {
     // With embeddings the raw score is not a good confidence: the lead over the
     // best fact with a *different* answer is (precision ~80% at 60% coverage on ABCD).
     const answerKey = (neuron) => String(neuron.answer ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
-    const rival = best ? ranked.find((entry) => answerKey(entry.neuron) !== answerKey(best.neuron)) : null
+    // A project's own fact is not contradicted by a global one: it overrides it.
+    const rival = best
+      ? ranked.find((entry) => answerKey(entry.neuron) !== answerKey(best.neuron) && !(best.neuron.scope && !entry.neuron.scope))
+      : null
     const margin = best ? best.score - (rival?.score ?? 0) : 0
     const useMargin = Boolean(semantic) && options.minScore == null
     const retrieval = this.config.retrieval
@@ -760,6 +818,8 @@ export class Brain {
     }
     const basis = {
       scoring: semantic ? 'embedding+keyword' : 'keyword',
+      project: projectLabel(project),
+      ...(overridden.length ? { overrides: overridden } : {}),
       margin: Number(margin.toFixed(3)),
       ...(rival ? { rivalId: rival.neuron.id } : {}),
       ...(swap ? { subjectSwap: swap } : {}),
@@ -808,6 +868,22 @@ export class Brain {
     const shownMatches = uncertain
       ? matches.map((match, index) => (index < 3 ? { ...match, answer: preview(snap.byId.get(match.id)?.answer ?? '', 400) } : match))
       : matches
+    // Facts from other projects never answer here, but a close one is worth
+    // pointing at: the agent can check whether it also holds in this project.
+    const otherProjects = elsewhere
+      .filter((entry) => entry.score >= Math.max(0.5, threshold * 0.8))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2)
+      .map((entry) => ({
+        id: entry.neuron.id,
+        project: projectLabel(entry.neuron.scope),
+        question: entry.neuron.question,
+        answer: preview(entry.neuron.answer, 300),
+        score: Number(entry.score.toFixed(3)),
+      }))
+    const otherNote = otherProjects.length
+      ? { otherProjects, otherProjectsNote: 'These facts belong to other projects, so they are not answers here. If one also holds in this project, teach it here with remember (or with scope "global" if it holds everywhere).' }
+      : {}
     const uncertainNote = swap
       ? swap.stored
         ? `The closest fact is about "${swap.stored}", but the question mentions "${swap.asked}", which memory has never seen. Use that fact only if it really answers the question.`
@@ -897,6 +973,7 @@ export class Brain {
         matches: shownMatches,
         basis,
         ...(uncertain ? { uncertain: true, note: uncertainNote } : {}),
+        ...otherNote,
         elapsedMs: latency,
         llmError: llm.error,
         hint: 'The brain does not know this and the LLM fallback failed. Answer with your own knowledge, then call remember with the question and answer.',
@@ -912,6 +989,7 @@ export class Brain {
       matches: shownMatches,
       basis,
       ...(uncertain ? { uncertain: true, note: uncertainNote } : {}),
+      ...otherNote,
       elapsedMs: latency,
       llmConfigured: Boolean(this.config.llm.enabled && this.apiKey),
       hint: swap
@@ -992,6 +1070,7 @@ export class Brain {
       tags: neuron.tags,
       source: neuron.source,
       hits: neuron.hits,
+      project: projectLabel(neuron.scope),
     }
   }
 
@@ -1014,7 +1093,65 @@ export class Brain {
       lastFiredAt: neuron.lastFiredAt ?? null,
       taughtAt: neuron.taughtAt ?? neuron.createdAt,
       taught: ago(neuron.taughtAt ?? neuron.createdAt),
+      project: projectLabel(neuron.scope),
+      ...(neuron.scope ? { projectKey: neuron.scope } : {}),
+      ...this._ruleView(neuron.id),
     }
+  }
+
+  _ruleView(id) {
+    const promotion = this.store.getPromotion(id)
+    return promotion ? { rule: promotion.file } : {}
+  }
+
+  // ------------------------------------------------------------ promotions
+
+  /**
+   * The instructions file a fact would be written to as a standing rule: the
+   * user's CLAUDE.md for a global fact, the project's CLAUDE.md or AGENTS.md
+   * for a project fact, or null when that folder is not known here.
+   */
+  _promotionTarget(neuron) {
+    if (!this.rulesFiles || !neuron) return null
+    if (!neuron.scope) return globalRulesFile()
+    const root = this.store.metaGet(`project_root:${neuron.scope}`)
+    return root && existsSync(root) ? rulesFileFor(root) : null
+  }
+
+  /** Write a fact into an instructions file as a standing rule. */
+  promote(id, file) {
+    const neuron = this.store.getNeuron(String(id ?? ''))
+    if (!neuron) throw new Error(`no fact with id ${id}`)
+    const target = file ?? this._promotionTarget(neuron)
+    if (!target) throw new Error('no instructions file is known for this fact\'s project; run Synapse from that project once')
+    const { line } = addRule(target, neuron)
+    this.store.addPromotion(neuron.id, target)
+    this.emit({ type: 'promote', id: neuron.id, file: target })
+    return { promoted: neuron.id, file: target, line }
+  }
+
+  /** Take a fact's standing rule out of its file, if it has one. */
+  _dropRule(id) {
+    const promotion = this.store.getPromotion(id)
+    if (!promotion) return
+    try {
+      removeRule(promotion.file, id)
+    } catch {
+      // The file may be gone or read-only; the promotion is dropped anyway.
+    }
+    this.store.deletePromotion(id)
+  }
+
+  /** Promoted facts whose line was deleted from the file become plain memories again. */
+  _checkRules() {
+    let demoted = 0
+    for (const [id, promotion] of this.store.promotions()) {
+      // A file that is not there (a drive not mounted) proves nothing.
+      if (!existsSync(promotion.file) || hasRule(promotion.file, id)) continue
+      this.store.deletePromotion(id)
+      demoted += 1
+    }
+    return demoted
   }
 
   _historyView(entry) {
@@ -1117,10 +1254,12 @@ export class Brain {
         revisions: neuron.revisions,
         source: neuron.source,
         createdAt: neuron.createdAt,
+        scope: neuron.scope ?? '',
       },
       taughtAt: neuron.taughtAt ?? neuron.createdAt,
       retiredAt: now,
     })
+    this._dropRule(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
     this.invalidate()
@@ -1155,10 +1294,11 @@ export class Brain {
     if (entry.reason === 'corrected') throw new Error('an earlier answer cannot be restored on its own; teach it again with remember')
     if (this.store.getNeuron(entry.neuronId)) throw new Error(`fact ${entry.neuronId} is already in memory`)
     const key = phraseKey(entry.question)
-    const clash = this._snapshot().neurons.find((neuron) => neuron.phraseKey === key)
+    const record = entry.record ?? {}
+    const scope = typeof record.scope === 'string' ? record.scope : ''
+    const clash = this._snapshot().neurons.find((neuron) => neuron.phraseKey === key && (neuron.scope ?? '') === scope)
     if (clash) throw new Error(`fact ${clash.id} now answers the same question; forget or correct it first`)
     const now = Date.now()
-    const record = entry.record ?? {}
     const vector = embedTokens(tokenize(entry.question), EMBEDDING_DIM)
     const neuron = {
       id: entry.neuronId,
@@ -1181,6 +1321,7 @@ export class Brain {
       updatedAt: now,
       lastFiredAt: null,
       taughtAt: entry.taughtAt,
+      scope,
     }
     this.store.insertNeuron(neuron)
     indexNeuron(this.store, neuron, now)
@@ -1405,6 +1546,34 @@ export class Brain {
     }
   }
 
+  /**
+   * Where a new fact goes: global, or the project of the call. An agent can say
+   * so with scope; otherwise a fact about the user ("the user", a preference)
+   * is global and any other fact taught inside a project belongs to it. A fact
+   * kept to its project and missing elsewhere only makes recall say it does not
+   * know; a project fact made global would answer in every other project.
+   */
+  _scopeFor(input, question) {
+    const project = this._projectOf(input)
+    const asked = String(input.scope ?? '').trim().toLowerCase()
+    if (asked && asked !== 'global' && asked !== 'project') throw new Error('scope must be "global" or "project"')
+    if (asked === 'global' || !project) {
+      return {
+        scope: '',
+        scopeNote: asked === 'project' ? 'No project is known here (not inside a git repository, and no project given), so the fact was stored as global.' : null,
+      }
+    }
+    if (asked === 'project') return { scope: project, scopeNote: null }
+    // A fact about the user (asked about them by name too: "How does Ana want
+    // the assistant to ...?", or tagged as a preference) holds everywhere.
+    const tags = Array.isArray(input.tags) ? input.tags : []
+    if (ABOUT_THE_USER.test(question) || tags.some((tag) => USER_TAGS.has(String(tag).trim().toLowerCase()))) return { scope: '', scopeNote: null }
+    return {
+      scope: project,
+      scopeNote: `Stored for project ${projectLabel(project)}: it will not answer in other projects. If it holds everywhere, remember it again with scope "global" and replaces set to this fact's id.`,
+    }
+  }
+
   _remember(input) {
     const question = clean(input.question, 4000)
     const answer = clean(input.answer, 20_000)
@@ -1429,6 +1598,7 @@ export class Brain {
     const vector = embedTokens(tokenize(question), EMBEDDING_DIM)
     const key = phraseKey(question)
     const snap = this._snapshot()
+    const { scope, scopeNote } = this._scopeFor(input, question)
 
     const proper = properNouns(question)
     let best = null
@@ -1436,6 +1606,12 @@ export class Brain {
     let bestCoverage = 0
     let bestEntityMismatch = false
     for (const neuron of snap.neurons) {
+      // A fact is merged, corrected or flagged as a look-alike only within its
+      // own scope. One exception: a project fact that repeats a global fact
+      // word for word confirms the global one instead of copying it.
+      if ((neuron.scope ?? '') !== scope) {
+        if (!(scope && !neuron.scope && neuron.phraseKey === key && normalizeText(neuron.answer) === normalizeText(answer))) continue
+      }
       if (neuron.phraseKey === key) {
         best = neuron
         bestScore = 1
@@ -1523,6 +1699,7 @@ export class Brain {
         mergedInto: best.id,
         score: Number(bestScore.toFixed(3)),
         neuron: this._neuronView(updated),
+        ...(scopeNote && (updated.scope ?? '') === scope ? { note: scopeNote } : {}),
       }
     }
 
@@ -1551,6 +1728,7 @@ export class Brain {
       updatedAt: now,
       lastFiredAt: null,
       taughtAt: now,
+      scope,
     }
     this.store.insertNeuron(neuron)
     indexNeuron(this.store, neuron, now)
@@ -1585,6 +1763,7 @@ export class Brain {
       id: neuron.id,
       created: true,
       updated: false,
+      ...(scopeNote ? { note: scopeNote } : {}),
       ...(distinctFact
         ? {
             similarTo: best.id,
@@ -1696,10 +1875,12 @@ export class Brain {
     const unseenIdf = Math.log((Math.max(1, snap.neurons.length) + 1) / 0.5)
     const tags = Array.isArray(options.tags) ? options.tags : []
     const { qVec, semantic } = options
+    const project = options.allProjects ? undefined : this._projectOf(options)
     const key = phraseKey(query)
     const results = []
     for (const neuron of snap.neurons) {
       if (tags.length > 0 && !tags.some((tag) => neuron.tags.includes(tag))) continue
+      if (project !== undefined && neuron.scope && neuron.scope !== project) continue
       const lexical = this._score(neuron, key, words, proper, vector, snap.idf, unseenIdf, now)
       // Words that appear only in the answer still count, a little less.
       const inAnswer = 0.6 * coverage(words, this._answerWords(neuron), snap.idf)
@@ -1716,6 +1897,7 @@ export class Brain {
         tags: neuron.tags,
         hits: neuron.hits,
         source: neuron.source,
+        project: projectLabel(neuron.scope),
       })
     }
     results.sort((a, b) => b.score - a.score)
@@ -1826,15 +2008,21 @@ export class Brain {
     const snap = this._snapshot()
     const tagCounts = new Map()
     let strongest = null
+    const projectCounts = new Map()
     for (const neuron of snap.neurons) {
       for (const tag of neuron.tags) tagCounts.set(tag, (tagCounts.get(tag) ?? 0) + 1)
       if (!strongest || neuron.strength > strongest.strength) strongest = neuron
+      const label = projectLabel(neuron.scope)
+      projectCounts.set(label, (projectCounts.get(label) ?? 0) + 1)
     }
     const recent = this.store.recentEpisodes(200)
     const dayAgo = Date.now() - DAY_MS
     return {
       brain: {
         name: this.config.brain.name,
+        // The project recall uses here, and how many facts each project holds.
+        project: projectLabel(this.project),
+        projects: [...projectCounts.entries()].sort((x, y) => y[1] - x[1]).map(([project, facts]) => ({ project, facts })),
         dashboardUrl: this.dashboardUrl,
         dbPath: this.config.paths.dbPath,
         uptimeMs: Date.now() - this.startedAt,
@@ -1919,7 +2107,8 @@ export class Brain {
     const neuron = this.store.getNeuron(id)
     if (!neuron) return { deleted: false, id }
     const synapses = this.store.synapsesOf(id).length
-    // Forgetting means gone: its earlier answers go too.
+    // Forgetting means gone: its earlier answers go too, and its standing rule.
+    this._dropRule(id)
     this.store.deleteHistoryOf(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()

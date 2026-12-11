@@ -30,9 +30,11 @@ What to remember (call remember with a self-contained question and a complete an
 - When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
 
+Memory is kept per project. Facts about a project (its conventions, setup, decisions, fixes) belong to that project and answer only there; facts about the user (preferences, how they want you to work, people, general rules) are global and answer everywhere. remember picks one for you; pass scope to choose, and pass scope "global" for a fact about the user or how they want you to work. The project is the git repository Synapse was started in; if you work in another one, pass project with its folder path.
+
 A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
 
-After recall returns a fact, call feedback with its id: helpful (it was right and you used it), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). outdated takes it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+After recall returns a fact, call feedback with its id: helpful (it was right and you used it), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). wrong and outdated take it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
 
 const textResult = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -54,6 +56,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         query: { type: 'string', description: 'A self-contained question or statement to recall.' },
+        project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         topK: { type: 'number', description: 'Maximum related facts to return (default 5).' },
         minScore: {
           type: 'number',
@@ -88,6 +91,12 @@ const TOOLS = [
           items: { type: 'string' },
           description: 'Alternative phrasings of the question, e.g. an acronym and its expansion.',
         },
+        scope: {
+          type: 'string',
+          enum: ['project', 'global'],
+          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes). global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
+        },
+        project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         replaces: {
           type: 'string',
           description: 'Fact id (n_...) or exact question this fact supersedes. The old fact leaves recall and stays readable as history.',
@@ -110,6 +119,8 @@ const TOOLS = [
         limit: { type: 'number', description: 'Maximum matches (default 10).' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Only facts with at least one of these tags.' },
         history: { type: 'boolean', description: 'Also search retired facts and earlier answers (default false).' },
+        project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
+        allProjects: { type: 'boolean', description: 'Search every project, not only the current one and global facts (default false).' },
       },
       required: ['query'],
       additionalProperties: false,
@@ -174,7 +185,7 @@ const TOOLS = [
     name: 'review',
     title: 'Review held changes',
     description:
-      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale, outdated or flagged facts); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated fact restores it.',
+      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale, outdated or flagged facts, and facts that kept helping, offered as standing rules for CLAUDE.md or AGENTS.md); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated or wrong fact restores it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -192,7 +203,7 @@ const TOOLS = [
     name: 'feedback',
     title: 'Rate a recalled fact',
     description:
-      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong weakens it and queues it for review; outdated takes it out of recall at once and keeps it as history (a person can restore it from review); irrelevant says the fact was not what this task needed, and changes nothing about it.',
+      'Tell the memory whether a recalled fact helped. helpful strengthens it; wrong and outdated take it out of recall at once and keep it as history (a person can restore it from review); irrelevant says the fact was not what this task needed, and changes nothing about it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -223,11 +234,11 @@ const TOOLS = [
 async function callTool(name, args, brain) {
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, project: args.project })
     case 'remember':
       return brain.remember(args)
     case 'search':
-      return brain.search(args.query, { limit: args.limit, tags: args.tags, history: args.history === true })
+      return brain.search(args.query, { limit: args.limit, tags: args.tags, history: args.history === true, project: args.project, allProjects: args.allProjects === true })
     case 'relate':
       return brain.relate(args)
     case 'stats':

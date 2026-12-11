@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS neurons (
   created_at          INTEGER NOT NULL,
   updated_at          INTEGER NOT NULL,
   last_fired_at       INTEGER,
-  taught_at           INTEGER
+  taught_at           INTEGER,
+  scope               TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_neurons_phrase ON neurons(phrase_key);
@@ -95,6 +96,14 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status, created_at);
 
 -- Agent feedback on recalled facts.
+-- Facts written as standing rules into an agent app's instructions file
+-- (CLAUDE.md or AGENTS.md) after they kept helping.
+CREATE TABLE IF NOT EXISTS promotions (
+  neuron_id   TEXT PRIMARY KEY REFERENCES neurons(id) ON DELETE CASCADE,
+  file        TEXT NOT NULL,
+  promoted_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS feedback (
   id         TEXT PRIMARY KEY,
   neuron_id  TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
@@ -202,6 +211,8 @@ function mapNeuron(row) {
     updatedAt: row.updated_at,
     lastFiredAt: row.last_fired_at,
     taughtAt: row.taught_at ?? row.created_at,
+    // '' is global; otherwise the key of the project the fact belongs to.
+    scope: row.scope ?? '',
   }
 }
 
@@ -261,15 +272,15 @@ export class Store {
         INSERT INTO neurons (
           id, question, normalized_question, phrase_key, answer, tags, aliases, embedding, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at, taught_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          created_at, updated_at, last_fired_at, taught_at, scope
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `),
       getNeuron: this.db.prepare('SELECT * FROM neurons WHERE id = ?'),
       // Everything but the hashed-vector blob, which is rebuilt from the question.
       allNeurons: this.db.prepare(`
         SELECT id, question, normalized_question, phrase_key, answer, tags, aliases, dim,
           strength, importance, confidence, hits, misses, revisions, source,
-          created_at, updated_at, last_fired_at, taught_at
+          created_at, updated_at, last_fired_at, taught_at, scope
         FROM neurons
       `),
       countNeurons: this.db.prepare('SELECT COUNT(*) AS n FROM neurons'),
@@ -310,7 +321,7 @@ export class Store {
           tags = ?, aliases = ?, embedding = ?, dim = ?,
           strength = ?, importance = ?, confidence = ?,
           hits = ?, misses = ?, revisions = ?, source = ?,
-          updated_at = ?, last_fired_at = ?, taught_at = ?
+          updated_at = ?, last_fired_at = ?, taught_at = ?, scope = ?
         WHERE id = ?
       `),
       touchSynapse: this.db.prepare(
@@ -341,6 +352,9 @@ export class Store {
       // is the closest honest value (it can only make a fact look older).
       this.db.exec('UPDATE neurons SET taught_at = created_at WHERE taught_at IS NULL')
     }
+    // Memory per project (0.3): every fact taught before it is global.
+    if (!columns.has('scope')) this.db.exec("ALTER TABLE neurons ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
+    this.db.exec('CREATE INDEX IF NOT EXISTS idx_neurons_scope ON neurons(scope)')
   }
 
   /**
@@ -382,6 +396,7 @@ export class Store {
       neuron.updatedAt,
       neuron.lastFiredAt ?? null,
       neuron.taughtAt ?? neuron.createdAt,
+      neuron.scope ?? '',
     )
     return neuron
   }
@@ -425,6 +440,7 @@ export class Store {
       next.updatedAt,
       next.lastFiredAt ?? null,
       next.taughtAt ?? next.createdAt,
+      next.scope ?? '',
       id,
     )
     return this.getNeuron(id)
@@ -659,8 +675,37 @@ export class Store {
     return this.getProposal(id)
   }
 
+  /** The latest proposal of a kind for a fact, whatever its status. */
+  lastProposalFor(kind, neuronId) {
+    return mapProposal(
+      this._q('SELECT * FROM proposals WHERE kind = ? AND neuron_id = ? ORDER BY created_at DESC LIMIT 1').get(kind, neuronId),
+    )
+  }
+
   countProposals(status = 'pending') {
     return this._q('SELECT COUNT(*) AS n FROM proposals WHERE status = ?').get(status).n
+  }
+
+  // ----------------------------------------------------------- promotions
+
+  addPromotion(neuronId, file, promotedAt = Date.now()) {
+    this._q('INSERT INTO promotions (neuron_id, file, promoted_at) VALUES (?, ?, ?) ON CONFLICT(neuron_id) DO UPDATE SET file = excluded.file, promoted_at = excluded.promoted_at').run(neuronId, file, promotedAt)
+  }
+
+  getPromotion(neuronId) {
+    const row = this._q('SELECT * FROM promotions WHERE neuron_id = ?').get(neuronId)
+    return row ? { neuronId: row.neuron_id, file: row.file, promotedAt: row.promoted_at } : null
+  }
+
+  deletePromotion(neuronId) {
+    return this._q('DELETE FROM promotions WHERE neuron_id = ?').run(neuronId).changes
+  }
+
+  /** Every promoted fact: id -> { file, promotedAt }. */
+  promotions() {
+    const out = new Map()
+    for (const row of this._q('SELECT * FROM promotions').all()) out.set(row.neuron_id, { file: row.file, promotedAt: row.promoted_at })
+    return out
   }
 
   // ------------------------------------------------------------- feedback

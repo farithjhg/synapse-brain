@@ -35,6 +35,10 @@ It finds Claude Code, Claude Desktop, Cursor, Windsurf, GitHub Copilot (VS Code 
 
 For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claude to check memory before starting a task. In our tests, fresh Claude Code sessions with Synapse connected but no note checked memory in 2 of 10 tasks; with the note, in 9 of 10. Copilot gets the same note in `~/.copilot/copilot-instructions.md`, Codex in `~/.codex/AGENTS.md`, and Kiro in an always-included steering file, `~/.kiro/steering/synapse.md`. Each note sits between `synapse:start` and `synapse:end` markers, so you can edit around it; skip them with `--no-claude-md`.
 
+On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's folder in each app's entry. Apps opened from the Dock or a menu don't get your terminal's PATH, and without this they can't start Synapse when Node comes from nvm, Homebrew or Volta. If you switch Node versions with nvm, run `init` again. Running `init` again also updates entries an earlier version wrote; `--force` is only needed to replace someone else's `synapse` entry.
+
+Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
+
 Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
@@ -53,8 +57,9 @@ node src/cli.js init     # connect your apps to this checkout
 
 - **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown", and your AI asks you instead of guessing.
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
-- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts; irrelevant records a recall the task didn't need without counting against the fact. A fact marked outdated stops answering at once, and contradictions wait in a review queue for you.
+- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts; irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
+- **Each project keeps its own memory.** A fact about a project (its deploy steps, conventions, fixes) belongs to that git repository and answers only there; facts about you (preferences, people) answer everywhere. Two projects can give different answers to the same question, and a project's fact overrides a global one. See [Memory per project](#memory-per-project).
 - **It refuses secrets.** Passwords, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
 - **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
 
@@ -84,14 +89,32 @@ Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on
 - Online memories are reached through a secret link rather than a sign-in, which is fine for friends but not yet for a public launch.
 - See [docs/PRODUCT.md](docs/PRODUCT.md) for the full review.
 
+## Memory per project
+
+A project is a git repository, named by its remote (`github.com/you/app`), so every clone of it shares one memory. A repository without a remote is named by its folder.
+
+- **Which project:** the repository Synapse was started in. Claude Code starts it in the folder you run `claude` in, so this works with no setup. For an app that starts it elsewhere, set `SYNAPSE_PROJECT` in that app's MCP entry, or let the agent pass `project` (the folder's path) to `recall`, `remember` and `search`. Outside a git repository everything is global, as before 0.3.
+- **Which facts are global:** `remember` stores facts about the user ("Which package manager does the user prefer?", "How does Ana want the assistant to work?", or anything tagged `preferences`) as global and everything else taught in a project under that project. The agent can choose with `scope: "global"` or `"project"`. To move a project fact to global, remember it with `scope: "global"` and `replaces` set to its id.
+- **Recall** answers from the current project's facts and the global ones. A close fact from another project never answers; recall lists it under `otherProjects` so the agent can check whether it holds here too. `search` looks at the current project and global facts; pass `allProjects` for all. The memory map shows every project.
+- **Upgrading:** facts stored before 0.3 are global, so nothing changes until new facts are taught inside a project.
+
+## Facts that keep helping become rules
+
+A fact that helped 5 times, was never marked wrong or outdated, and was taught at least 2 weeks ago is offered in Review as a standing rule. Applying it writes one line into a marked section of an instructions file, so it applies every time instead of depending on recall:
+
+- a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has;
+- a global fact goes into `~/.claude/CLAUDE.md`.
+
+Recall still answers it, for apps that don't read that file. Delete its line and it becomes a plain memory again. Forgetting the fact, or marking it wrong or outdated, removes the line. It is always a proposal: each line there costs context in every session, so you decide. If code can check the rule (a format, an import), ask your agent for a lint rule or a test instead. The thresholds are `brain.promoteAfterHelpful` and `brain.promoteAfterDays` in `config.json`.
+
 ## What your AI gets
 
 | Tool | What it does |
 | --- | --- |
-| `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown |
-| `remember` | Store a durable fact; the same question again updates it, and `replaces` supersedes another fact |
+| `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown; only the current project's facts and global ones answer |
+| `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact |
 | `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
-| `feedback` | Mark an answer helpful, wrong, outdated (takes it out of recall) or irrelevant (not needed here; the fact is unchanged) |
+| `feedback` | Mark an answer helpful, wrong or outdated (both take it out of recall) or irrelevant (not needed here; the fact is unchanged) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
 
@@ -100,7 +123,7 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 ## Command line
 
 ```bash
-synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook]   # set up local agent apps
+synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook] [--dashboard-at-login]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
 synapse cloud                                          # online multi-user server

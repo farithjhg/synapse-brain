@@ -521,7 +521,8 @@ function renderDetail(neuron) {
 
   card.append(el('p', 'detail-q', neuron.question))
   card.append(el('p', 'detail-a', neuron.answer))
-  if (neuron.taught) card.append(el('p', 'detail-taught', `taught ${neuron.taught}`))
+  const where = neuron.project && neuron.project !== 'global' ? `project ${neuron.project}` : 'global'
+  if (neuron.taught) card.append(el('p', 'detail-taught', `taught ${neuron.taught} · ${where}${neuron.rule ? ` · rule in ${neuron.rule}` : ''}`))
 
   const grid = el('div', 'meta-grid')
   const cells = [
@@ -1240,10 +1241,11 @@ const KIND_LABEL = {
   stale: 'Stale',
   outdated: 'Outdated',
   flagged: 'Flagged wrong',
+  promote: 'Make it a rule',
 }
 
-const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge' }
-const DISCARD_LABEL = { stale: 'Keep', outdated: 'Restore', lookalike: 'Keep both' }
+const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge', promote: 'Write the rule' }
+const DISCARD_LABEL = { stale: 'Keep', outdated: 'Restore', lookalike: 'Keep both', promote: 'Keep as memory' }
 
 function renderProposals(queue) {
   const list = $('#review')
@@ -1260,6 +1262,8 @@ function renderProposals(queue) {
     item.append(el('p', 'review-subject', proposal.subject))
     item.append(el('p', 'review-reason', proposal.reason))
     const actions = el('div', 'review-actions')
+    // Marked outdated or wrong: already out of recall, waiting to be confirmed or restored.
+    const retiredAlready = proposal.kind === 'outdated' || (proposal.kind === 'flagged' && Boolean(proposal.payload?.historyId))
     const decide = async (action, keep) => {
       for (const button of actions.querySelectorAll('button')) button.disabled = true
       try {
@@ -1279,17 +1283,17 @@ function renderProposals(queue) {
         actions.append(keep)
       }
     } else {
-      const apply = el('button', 'btn subtle', APPLY_LABEL[proposal.kind] ?? 'Apply')
+      const apply = el('button', 'btn subtle', retiredAlready ? 'Confirm' : (APPLY_LABEL[proposal.kind] ?? 'Apply'))
       apply.type = 'button'
       apply.addEventListener('click', () => decide('apply'))
       actions.append(apply)
     }
-    const discard = el('button', 'btn ghost', DISCARD_LABEL[proposal.kind] ?? 'Discard')
+    const discard = el('button', 'btn ghost', retiredAlready ? 'Restore' : (DISCARD_LABEL[proposal.kind] ?? 'Discard'))
     discard.type = 'button'
     discard.addEventListener('click', () => decide('discard'))
     actions.append(discard)
-    // An outdated fact is already out of the map; its review card says what it was.
-    if (proposal.neuronId && proposal.kind !== 'outdated') {
+    // An outdated or wrong fact is already out of the map; its review card says what it was.
+    if (proposal.neuronId && !retiredAlready) {
       const look = el('button', 'btn ghost', 'Show')
       look.type = 'button'
       look.addEventListener('click', () => (state.nodes.has(proposal.neuronId) ? openDetail(proposal.neuronId) : enterExplore(proposal.neuronId)))

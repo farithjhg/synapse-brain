@@ -218,7 +218,7 @@ export function createCloudServer({ config, options = {} }) {
         },
         runtime: {},
       }
-      const brain = new Brain({ config: tenantConfig, embedder })
+      const brain = new Brain({ config: tenantConfig, embedder, rulesFiles: false })
       // Hosted memories never show server file paths.
       const stats = brain.stats.bind(brain)
       brain.stats = () => {

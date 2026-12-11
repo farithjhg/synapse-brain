@@ -1468,6 +1468,10 @@ body {
   color: #7dd3fc;
 }
 
+.review-kind.promote {
+  color: var(--teal);
+}
+
 .review-subject {
   margin: 4px 0 2px;
   font-size: 12px;

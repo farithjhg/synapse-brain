@@ -44,8 +44,9 @@ test('secrets: remember refuses them and stores nothing', () => {
   }
 })
 
-test('feedback: facts marked wrong fade faster in consolidation', async () => {
-  const { brain } = testBrain(tempDir())
+test('feedback: with wrongFeedback discard, facts marked wrong stay but fade faster', async () => {
+  // The default takes a wrong fact out of recall at once; "discard" only lowers it.
+  const { brain } = testBrain(tempDir(), { curation: { wrongFeedback: 'discard' } })
   try {
     const good = brain.remember({ question: 'Which CI do we use?', answer: 'GitHub Actions.', importance: 0.5 })
     const bad = brain.remember({ question: 'Which cloud region do we deploy to?', answer: 'us-west-1.', importance: 0.5 })

@@ -21,6 +21,7 @@ const { startHttpServer } = await import('./http.js')
 const { startMcpServer } = await import('./mcp.js')
 const { formatInit, runInit } = await import('./init.js')
 const { loadDemo } = await import('./demo.js')
+const { gitRoot, projectOfFolder } = await import('./project.js')
 
 const { version: PKG_VERSION } = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
@@ -36,6 +37,7 @@ Usage:
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
       --no-hook                 don't add the Claude Code hook that reminds Claude to use memory with every prompt
+      --dashboard-at-login      also start the memory map (synapse serve) every time you log in
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
@@ -49,6 +51,7 @@ Usage:
 
 Environment:
   SYNAPSE_HOME    folder for config.json and data/ (default: ~/.synapse)
+  SYNAPSE_PROJECT project for new facts and recall (default: the git repository of the current folder)
   BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
   BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
   PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)
@@ -72,6 +75,7 @@ async function main() {
       'no-open': { type: 'boolean' },
       'no-claude-md': { type: 'boolean' },
       'no-hook': { type: 'boolean' },
+      'dashboard-at-login': { type: 'boolean' },
     },
   })
   const command = positionals[0] ?? 'mcp'
@@ -86,7 +90,7 @@ async function main() {
   }
   if (command === 'init') {
     const dryRun = Boolean(flags['dry-run'])
-    const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force), claudeMd: !flags['no-claude-md'], hook: !flags['no-hook'] })
+    const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force), claudeMd: !flags['no-claude-md'], hook: !flags['no-hook'], dashboardAtLogin: Boolean(flags['dashboard-at-login']) })
     process.stdout.write(formatInit(outcome, { dryRun }))
     if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
     return
@@ -101,7 +105,16 @@ async function main() {
   }
 
   const config = loadConfig()
-  const brain = new Brain({ config })
+  // The project is the git repository the agent app started Synapse in
+  // (Claude Code starts it in the folder it runs in); SYNAPSE_PROJECT names
+  // one for apps that start it elsewhere.
+  const fromFolder = process.env.SYNAPSE_PROJECT ? null : projectOfFolder(process.cwd())
+  const brain = new Brain({
+    config,
+    project: process.env.SYNAPSE_PROJECT || fromFolder,
+    // Known only when the project is this folder's repository.
+    projectRoot: fromFolder ? gitRoot(process.cwd()) : null,
+  })
   let http = null
 
   const shutdown = () => {
