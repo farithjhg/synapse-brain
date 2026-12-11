@@ -104,13 +104,62 @@ test('recall explains itself and feedback adjusts the fact', async () => {
   const before = hit.neuron.strength
   const good = brain.feedback({ id: fact.id, verdict: 'helpful' })
   assert.ok(good.strength > before)
+  assert.throws(() => brain.feedback({ id: fact.id, verdict: 'meh' }), /verdict/)
   const bad = brain.feedback({ id: fact.id, verdict: 'wrong', note: 'It was a different author.' })
   assert.equal(bad.proposal.kind, 'flagged')
-  assert.throws(() => brain.feedback({ id: fact.id, verdict: 'meh' }), /verdict/)
-  const removed = brain.review({ action: 'apply', id: bad.proposal.id })
-  assert.equal(removed.removed, fact.id)
+  assert.equal(bad.retired, true)
+  assert.equal(brain.stats().counts.neurons, 0)
+  const confirmed = brain.review({ action: 'apply', id: bad.proposal.id })
+  assert.equal(confirmed.confirmed, fact.id)
   assert.equal(brain.stats().counts.neurons, 0)
   brain.close()
+})
+
+test('a fact marked wrong stops answering at once, and a person can restore it', async () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    const fact = brain.remember({ question: 'Which package manager does this repo use?', answer: 'pnpm.', importance: 0.7 })
+    assert.equal((await brain.recall('Which package manager does this repo use?')).neuron.id, fact.id)
+    const before = brain.store.getNeuron(fact.id)
+    const bad = brain.feedback({ id: fact.id, verdict: 'wrong', note: 'We moved to npm.' })
+    assert.equal(bad.retired, true)
+    const again = await brain.recall('Which package manager does this repo use?')
+    assert.notEqual(again.neuron?.id, fact.id, 'a similar question no longer brings it back')
+    assert.equal(brain.searchHistory('package manager').length, 1, 'kept as history')
+
+    const restored = brain.review({ action: 'discard', id: bad.proposal.id })
+    assert.equal(restored.restored, fact.id)
+    const back = brain.store.getNeuron(fact.id)
+    assert.equal(back.strength, before.strength, 'restored as it was')
+    assert.equal(back.confidence, before.confidence)
+
+    // A restored fact is not flagged again by dream.
+    brain.dream()
+    assert.equal(brain.review({ action: 'list' }).pending, 0)
+  } finally {
+    brain.close()
+  }
+})
+
+test('wrongFeedback discard only lowers the fact, apply retires it without a proposal', async () => {
+  const dir = tempDir()
+  const { brain } = testBrain(dir, { curation: { wrongFeedback: 'discard' } })
+  try {
+    const fact = brain.remember({ question: 'Which branch do we deploy from?', answer: 'main.' })
+    const before = brain.store.getNeuron(fact.id)
+    const bad = brain.feedback({ id: fact.id, verdict: 'wrong' })
+    assert.equal(bad.retired, undefined)
+    assert.equal(bad.proposal, null)
+    assert.ok(brain.store.getNeuron(fact.id).strength < before.strength)
+
+    brain.config.curation = { ...brain.config.curation, wrongFeedback: 'apply' }
+    const gone = brain.feedback({ id: fact.id, verdict: 'wrong' })
+    assert.equal(gone.retired, true)
+    assert.equal(gone.proposal, null)
+    assert.equal(brain.store.getNeuron(fact.id), null)
+  } finally {
+    brain.close()
+  }
 })
 
 test('irrelevant feedback is recorded but never counts against the fact', async () => {

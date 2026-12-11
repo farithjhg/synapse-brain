@@ -217,8 +217,8 @@ export function review(brain, input = {}) {
     store.updateNeuron(proposal.neuronId, { updatedAt: now, taughtAt: now })
     brain.invalidate()
     outcome = { refreshed: proposal.neuronId }
-  } else if (proposal.kind === 'outdated' && proposal.payload?.historyId && store.getHistory(proposal.payload.historyId)) {
-    // Discarding "outdated" says the fact still holds: put it back.
+  } else if ((proposal.kind === 'outdated' || proposal.kind === 'flagged') && proposal.payload?.historyId && store.getHistory(proposal.payload.historyId)) {
+    // Discarding "outdated" or "wrong" says the fact still holds: put it back.
     outcome = brain.restore(proposal.payload.historyId)
   }
   const decided = store.decideProposal(proposal.id, action === 'apply' ? 'applied' : 'discarded', now)
@@ -266,11 +266,19 @@ function applyProposal(brain, proposal, input, now) {
       const entry = brain._retire(removed, { reason: 'contradicted', replacedBy: keep }, now)
       return { kept: keep, removed, ...(entry ? { historyId: entry.id } : {}) }
     }
-    case 'stale':
-    case 'flagged': {
+    case 'flagged':
+      // Marked wrong since 0.3.0: already out of recall, so applying confirms
+      // it stays in history. Older proposals still hold a live fact.
+      if (proposal.payload?.historyId) return { confirmed: proposal.neuronId }
+    // falls through
+    case 'stale': {
       if (!proposal.neuronId || !store.getNeuron(proposal.neuronId)) return { note: 'The fact no longer exists.' }
       const entry = brain._retire(proposal.neuronId, { reason: proposal.kind === 'stale' ? 'stale' : 'wrong', note: proposal.payload?.note ?? '' }, now)
       return { removed: proposal.neuronId, historyId: entry.id }
+    }
+    case 'promote': {
+      if (!proposal.neuronId || !store.getNeuron(proposal.neuronId)) return { note: 'The fact no longer exists.' }
+      return brain.promote(proposal.neuronId, payload.file)
     }
     case 'outdated':
       // Already out of recall: applying confirms it stays in history.
@@ -293,13 +301,18 @@ export function feedback(brain, input = {}) {
   const now = Date.now()
   store.addFeedback({ id: newId('f'), neuronId: id, verdict, note: String(input.note ?? '').slice(0, 2000), query: String(input.query ?? '').slice(0, 2000), createdAt: now })
 
+  // A fact marked outdated or wrong leaves recall at once (unless the policy
+  // only lowers its weight). It is retired as it was, so restoring it brings
+  // it back unchanged.
+  const retiring = (verdict === 'outdated' && policy(brain.config, 'staleness') !== 'discard')
+    || (verdict === 'wrong' && policy(brain.config, 'wrongFeedback') !== 'discard')
   let patch
   if (verdict === 'helpful') {
     patch = { strength: clamp(neuron.strength + 0.12 * (1 - neuron.strength)), confidence: clamp(neuron.confidence + 0.05) }
-  } else if (verdict === 'irrelevant') {
-    // The fact may well be right; it was recalled for a task that did not
-    // need it. That is the recall's miss, not the fact's: nothing changes,
-    // and the verdict is kept (with its query) to show which recalls miss.
+  } else if (verdict === 'irrelevant' || retiring) {
+    // Irrelevant: the fact may well be right; it was recalled for a task that
+    // did not need it. That is the recall's miss, not the fact's: nothing
+    // changes, and the verdict is kept (with its query) to show which recalls miss.
     patch = null
   } else {
     patch = { strength: clamp(neuron.strength * 0.6), confidence: clamp(neuron.confidence * 0.7) }
@@ -308,34 +321,21 @@ export function feedback(brain, input = {}) {
   let proposal = null
   let retired = null
   const counts = store.feedbackCounts().get(id) ?? { helpful: 0, wrong: 0, outdated: 0, irrelevant: 0 }
-  if (verdict === 'outdated') {
-    // An outdated fact must stop answering now, not just weigh less: take it
-    // out of recall, keep it as history, and (by default) let a person undo it.
-    const rule = policy(brain.config, 'staleness')
-    if (rule !== 'discard') {
-      retired = brain._retire(id, { reason: 'outdated', note: input.note ?? '' }, now)
-      if (rule === 'review') {
-        proposal = propose(store, {
-          kind: 'outdated',
-          neuronId: id,
-          subject: neuron.question,
-          reason: `An agent marked this fact as outdated${input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''}. It no longer answers recall. Apply to confirm; discard to restore it.`,
-          payload: { note: input.note ?? '', historyId: retired.id },
-        }, now)
-      }
-    }
-  } else if (verdict === 'wrong') {
-    const rule = policy(brain.config, 'wrongFeedback')
+  if (retiring) {
+    // An outdated or wrong fact must stop answering now, not just weigh less,
+    // or a similar question brings it back: take it out of recall, keep it as
+    // history, and (by default) let a person undo it.
+    const rule = policy(brain.config, verdict === 'outdated' ? 'staleness' : 'wrongFeedback')
+    retired = brain._retire(id, { reason: verdict, note: input.note ?? '' }, now)
     if (rule === 'review') {
+      const why = input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''
       proposal = propose(store, {
-        kind: 'flagged',
+        kind: verdict === 'outdated' ? 'outdated' : 'flagged',
         neuronId: id,
         subject: neuron.question,
-        reason: `An agent marked this fact as wrong${input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''}.`,
-        payload: { note: input.note ?? '' },
+        reason: `An agent marked this fact as ${verdict}${why}. It no longer answers recall. Apply to confirm; discard to restore it.`,
+        payload: { note: input.note ?? '', historyId: retired.id },
       }, now)
-    } else if (rule === 'apply') {
-      retired = brain._retire(id, { reason: 'wrong', note: input.note ?? '' }, now)
     }
   }
   brain.invalidate()
@@ -379,7 +379,7 @@ const resolutionKey = (key) => key.replace(/\s+/g, '').replace(/(?<=\w{3})s$/u, 
  */
 export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsConflict } = {}) {
   const store = brain.store
-  const report = { indexed: 0, entitiesMerged: 0, orphanEntitiesRemoved: 0, sharedEntityLinks: 0, frequent: 0, contradictions: 0, stale: 0, flagged: 0 }
+  const report = { indexed: 0, entitiesMerged: 0, orphanEntitiesRemoved: 0, sharedEntityLinks: 0, frequent: 0, contradictions: 0, stale: 0, promote: 0, demoted: 0 }
 
   // 1. Index facts stored before the entity graph existed.
   const mentioned = new Set(store.allMentions().map((row) => row.neuronId))
@@ -449,13 +449,12 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
   const since = now - 30 * 86_400_000
   const rows = store.recentMatchCounts(since)
   const feedback = store.feedbackCounts()
-  const frequentIds = new Map(rows.map((row) => [row.id, row.n]))
   for (const row of rows) {
     if (row.n < 3) continue
     const neuron = store.getNeuron(row.id)
     if (!neuron) continue
     // Used a lot but judged wrong: that's a fact to check, not to strengthen.
-    // It stays unboosted; the wrongFeedback step below queues it for review.
+    // It stays unboosted.
     if (feedbackFactor(feedback.get(row.id)) < 1) continue
     store.updateNeuron(row.id, { importance: clamp(neuron.importance + 0.05), updatedAt: neuron.updatedAt })
     report.frequent += 1
@@ -494,7 +493,8 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
     }
   }
 
-  // 6. Staleness and repeated "wrong" feedback.
+  // 6. Staleness. (A fact marked wrong leaves recall when it is marked, so a
+  //    live fact with wrong marks is one a person restored: it is not flagged again.)
   const staleAfter = Number(brain.config.brain.staleAfterDays ?? 120) * 86_400_000
   if (policy(brain.config, 'staleness') === 'review') {
     for (const neuron of fresh.neurons) {
@@ -505,14 +505,32 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
       report.stale += 1
     }
   }
-  if (policy(brain.config, 'wrongFeedback') === 'review') {
-    for (const [id, count] of fresh.feedback) {
-      // Two wrong marks, or one on a fact recalled often (it misleads repeatedly).
-      const busy = (frequentIds.get(id) ?? 0) >= 3
-      if (count.wrong < (busy ? 1 : 2) || count.wrong <= count.helpful || store.pendingProposalFor('flagged', id) || !fresh.byId.has(id)) continue
-      propose(store, { kind: 'flagged', neuronId: id, subject: fresh.byId.get(id).question, reason: `Marked wrong ${count.wrong} times.` }, now)
-      report.flagged += 1
-    }
+
+  // 7. A fact that keeps helping becomes a standing rule: it is offered to be
+  //    written into CLAUDE.md or AGENTS.md, so it applies every time instead
+  //    of depending on recall. Always a proposal: each line there costs
+  //    context in every session, so a person decides. And a promoted fact
+  //    whose line was deleted from the file is a plain memory again.
+  report.demoted = brain._checkRules()
+  const minHelpful = Math.max(1, Number(brain.config.brain.promoteAfterHelpful ?? 5))
+  const minAge = Math.max(0, Number(brain.config.brain.promoteAfterDays ?? 14)) * 86_400_000
+  const promoted = store.promotions()
+  for (const [id, count] of fresh.feedback) {
+    if (count.helpful < minHelpful || count.wrong > 0 || count.outdated > 0 || promoted.has(id)) continue
+    const neuron = fresh.byId.get(id)
+    if (!neuron || now - (neuron.taughtAt ?? neuron.createdAt ?? now) < minAge) continue
+    // Offered once: a person who discarded it wants it kept as a memory.
+    if (store.lastProposalFor('promote', id)) continue
+    const file = brain._promotionTarget(neuron)
+    if (!file) continue
+    propose(store, {
+      kind: 'promote',
+      neuronId: id,
+      subject: neuron.question,
+      reason: `Helped ${count.helpful} times and never marked wrong. Apply to write it into ${file} as a standing rule, so it applies every time without recall (recall still answers it, for other apps). If code can check it (a format, an import), ask your agent for a lint rule or a test instead. Discard to keep it as a memory.`,
+      payload: { file },
+    }, now)
+    report.promote += 1
   }
   return report
 }

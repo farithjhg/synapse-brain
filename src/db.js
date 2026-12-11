@@ -96,6 +96,14 @@ CREATE TABLE IF NOT EXISTS proposals (
 CREATE INDEX IF NOT EXISTS idx_proposals_status ON proposals(status, created_at);
 
 -- Agent feedback on recalled facts.
+-- Facts written as standing rules into an agent app's instructions file
+-- (CLAUDE.md or AGENTS.md) after they kept helping.
+CREATE TABLE IF NOT EXISTS promotions (
+  neuron_id   TEXT PRIMARY KEY REFERENCES neurons(id) ON DELETE CASCADE,
+  file        TEXT NOT NULL,
+  promoted_at INTEGER NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS feedback (
   id         TEXT PRIMARY KEY,
   neuron_id  TEXT NOT NULL REFERENCES neurons(id) ON DELETE CASCADE,
@@ -667,8 +675,37 @@ export class Store {
     return this.getProposal(id)
   }
 
+  /** The latest proposal of a kind for a fact, whatever its status. */
+  lastProposalFor(kind, neuronId) {
+    return mapProposal(
+      this._q('SELECT * FROM proposals WHERE kind = ? AND neuron_id = ? ORDER BY created_at DESC LIMIT 1').get(kind, neuronId),
+    )
+  }
+
   countProposals(status = 'pending') {
     return this._q('SELECT COUNT(*) AS n FROM proposals WHERE status = ?').get(status).n
+  }
+
+  // ----------------------------------------------------------- promotions
+
+  addPromotion(neuronId, file, promotedAt = Date.now()) {
+    this._q('INSERT INTO promotions (neuron_id, file, promoted_at) VALUES (?, ?, ?) ON CONFLICT(neuron_id) DO UPDATE SET file = excluded.file, promoted_at = excluded.promoted_at').run(neuronId, file, promotedAt)
+  }
+
+  getPromotion(neuronId) {
+    const row = this._q('SELECT * FROM promotions WHERE neuron_id = ?').get(neuronId)
+    return row ? { neuronId: row.neuron_id, file: row.file, promotedAt: row.promoted_at } : null
+  }
+
+  deletePromotion(neuronId) {
+    return this._q('DELETE FROM promotions WHERE neuron_id = ?').run(neuronId).changes
+  }
+
+  /** Every promoted fact: id -> { file, promotedAt }. */
+  promotions() {
+    const out = new Map()
+    for (const row of this._q('SELECT * FROM promotions').all()) out.set(row.neuron_id, { file: row.file, promotedAt: row.promoted_at })
+    return out
   }
 
   // ------------------------------------------------------------- feedback

@@ -189,7 +189,7 @@ const CURATION_FIELDS = [
   },
   {
     key: 'wrongFeedback', label: 'Facts marked wrong',
-    options: { review: 'Flag them for my review', apply: 'Move a fact to history as soon as it is marked wrong', discard: 'Ignore' },
+    options: { review: 'Take them out of recall; let me restore them', apply: 'Take them out of recall (kept as history)', discard: 'Only lower their weight' },
   },
 ]
 

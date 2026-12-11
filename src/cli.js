@@ -21,7 +21,7 @@ const { startHttpServer } = await import('./http.js')
 const { startMcpServer } = await import('./mcp.js')
 const { formatInit, runInit } = await import('./init.js')
 const { loadDemo } = await import('./demo.js')
-const { projectOfFolder } = await import('./project.js')
+const { gitRoot, projectOfFolder } = await import('./project.js')
 
 const { version: PKG_VERSION } = JSON.parse(
   readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'package.json'), 'utf8'),
@@ -108,7 +108,13 @@ async function main() {
   // The project is the git repository the agent app started Synapse in
   // (Claude Code starts it in the folder it runs in); SYNAPSE_PROJECT names
   // one for apps that start it elsewhere.
-  const brain = new Brain({ config, project: process.env.SYNAPSE_PROJECT || projectOfFolder(process.cwd()) })
+  const fromFolder = process.env.SYNAPSE_PROJECT ? null : projectOfFolder(process.cwd())
+  const brain = new Brain({
+    config,
+    project: process.env.SYNAPSE_PROJECT || fromFolder,
+    // Known only when the project is this folder's repository.
+    projectRoot: fromFolder ? gitRoot(process.cwd()) : null,
+  })
   let http = null
 
   const shutdown = () => {

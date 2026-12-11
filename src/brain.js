@@ -16,7 +16,7 @@ import {
   wordTokens,
 } from './embed.js'
 import { EventEmitter } from 'node:events'
-import { readFileSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, statSync } from 'node:fs'
 import { askLLM, llmStatus } from './llm.js'
 import {
   enrich,
@@ -34,6 +34,7 @@ import { DEFAULTS as CONFIG_DEFAULTS, loadConfig, resolveApiKey } from './config
 import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, writeConfigFile } from './settings-store.js'
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
 import { projectLabel, resolveProject } from './project.js'
+import { addRule, globalRulesFile, hasRule, removeRule, rulesFileFor } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
 const DAY_MS = 86_400_000
@@ -333,6 +334,17 @@ export class Brain {
     // started Synapse in), or null: then every fact is global. A call can name
     // another project with `project`.
     this.project = options.project ? resolveProject(options.project) : null
+    // Where the project lives on this computer, so a fact that keeps helping
+    // can be written into its CLAUDE.md or AGENTS.md as a standing rule.
+    if (this.project && options.projectRoot) {
+      try {
+        this.store.metaSet(`project_root:${this.project}`, options.projectRoot)
+      } catch {
+        // A read-only memory still works; it just can't offer promotions here.
+      }
+    }
+    // A hosted memory (cloud mode) has no files of the user's to write to.
+    this.rulesFiles = options.rulesFiles !== false
   }
 
   /** The project of a call: the one it names ('global' for none), else this process's. */
@@ -1081,7 +1093,63 @@ export class Brain {
       taught: ago(neuron.taughtAt ?? neuron.createdAt),
       project: projectLabel(neuron.scope),
       ...(neuron.scope ? { projectKey: neuron.scope } : {}),
+      ...this._ruleView(neuron.id),
     }
+  }
+
+  _ruleView(id) {
+    const promotion = this.store.getPromotion(id)
+    return promotion ? { rule: promotion.file } : {}
+  }
+
+  // ------------------------------------------------------------ promotions
+
+  /**
+   * The instructions file a fact would be written to as a standing rule: the
+   * user's CLAUDE.md for a global fact, the project's CLAUDE.md or AGENTS.md
+   * for a project fact, or null when that folder is not known here.
+   */
+  _promotionTarget(neuron) {
+    if (!this.rulesFiles || !neuron) return null
+    if (!neuron.scope) return globalRulesFile()
+    const root = this.store.metaGet(`project_root:${neuron.scope}`)
+    return root && existsSync(root) ? rulesFileFor(root) : null
+  }
+
+  /** Write a fact into an instructions file as a standing rule. */
+  promote(id, file) {
+    const neuron = this.store.getNeuron(String(id ?? ''))
+    if (!neuron) throw new Error(`no fact with id ${id}`)
+    const target = file ?? this._promotionTarget(neuron)
+    if (!target) throw new Error('no instructions file is known for this fact\'s project; run Synapse from that project once')
+    const { line } = addRule(target, neuron)
+    this.store.addPromotion(neuron.id, target)
+    this.emit({ type: 'promote', id: neuron.id, file: target })
+    return { promoted: neuron.id, file: target, line }
+  }
+
+  /** Take a fact's standing rule out of its file, if it has one. */
+  _dropRule(id) {
+    const promotion = this.store.getPromotion(id)
+    if (!promotion) return
+    try {
+      removeRule(promotion.file, id)
+    } catch {
+      // The file may be gone or read-only; the promotion is dropped anyway.
+    }
+    this.store.deletePromotion(id)
+  }
+
+  /** Promoted facts whose line was deleted from the file become plain memories again. */
+  _checkRules() {
+    let demoted = 0
+    for (const [id, promotion] of this.store.promotions()) {
+      // A file that is not there (a drive not mounted) proves nothing.
+      if (!existsSync(promotion.file) || hasRule(promotion.file, id)) continue
+      this.store.deletePromotion(id)
+      demoted += 1
+    }
+    return demoted
   }
 
   _historyView(entry) {
@@ -1189,6 +1257,7 @@ export class Brain {
       taughtAt: neuron.taughtAt ?? neuron.createdAt,
       retiredAt: now,
     })
+    this._dropRule(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
     this.invalidate()
@@ -2033,7 +2102,8 @@ export class Brain {
     const neuron = this.store.getNeuron(id)
     if (!neuron) return { deleted: false, id }
     const synapses = this.store.synapsesOf(id).length
-    // Forgetting means gone: its earlier answers go too.
+    // Forgetting means gone: its earlier answers go too, and its standing rule.
+    this._dropRule(id)
     this.store.deleteHistoryOf(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
