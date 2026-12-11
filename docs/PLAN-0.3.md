@@ -204,6 +204,27 @@ The rest holds. In order:
 
 **Design.** Add Spanish stopwords and light Spanish stemming. Measure the gain with 7a's Spanish set before and after. ABCD must stay the same.
 
+## 8. Memory for agents that work alone: loops and parallel agents
+
+Added 11 December 2026. Two prompts:
+
+- A friend's answer to "every tool needs memory so you don't repeat everything": "No, what's in now is loops." A loop runs an agent again and again until a task is done, each pass usually starting with a clean context.
+- Eric Risco's video "Los 5 finales que nos esperan a los programadores", on Google DeepMind's "Organizing Intelligence". It measures AI on two dials, how good each agent is and how well agents coordinate, and argues the second is what's missing: two subagents run in parallel do their own work well, then clash at merge because they never shared what they knew.
+
+**Claim to test.** Agents that work alone need memory more, not less:
+
+- **Loops.** Each pass starts clean on purpose. Whatever a pass learned is lost unless it is written down. Loops that work already keep notes by hand (`progress.md`, `AGENTS.md`). Synapse would keep what was learned across passes, and across loops on later days.
+- **Parallel agents.** A memory every agent reads and writes is a way to pass context without talking directly. Synapse already lets several agents and apps share one memory.
+- **Nobody watching.** In a loop no person checks each step, so a memory that guesses spreads its error pass after pass. Saying "don't know", history with undo and changes a person decides (item 6) matter more here than in a chat.
+- **Item 6 fits.** A fact that keeps helping is written into the `CLAUDE.md` or `AGENTS.md` that a loop reads on every pass.
+
+**Measure before claiming it.** Two experiments on real tasks, each run with and without Synapse:
+
+- **8a. A loop.** The same multi-step task in a repository, run as a loop of fresh-context passes. Count the mistakes a pass repeats that an earlier pass already solved (a missing variable, a wrong command, a convention), and the passes and time to finish. Then a second, similar task the next day: count what the second loop rediscovers.
+- **8b. Two parallel agents.** Two subagents on parts of one change in the same repository (for example backend and frontend of one feature). Count merge conflicts, inconsistencies found at merge (names, contracts, conventions) and the fixes needed after. With Synapse, both remember what they decide and recall what the other decided.
+
+**What would change.** If both show a clear gain, "memory for agents that work alone" becomes the launch angle, with these numbers in the README next to ABCD. If not, it doesn't get claimed. Either way, what the experiments show is missing (for example, memory that announces a new fact to the other agents, or a fact that belongs to one run of a loop) becomes its own item.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
@@ -214,6 +235,7 @@ The rest holds. In order:
 6. **0.3.x:** Spanish in keyword mode (7e), measured with 7a's Spanish set.
 7. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
 8. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
+9. **Before the next launch post:** the loop and parallel-agent experiments (item 8). They decide whether the launch talks about agents that work alone.
 
 ## What we don't copy
 
