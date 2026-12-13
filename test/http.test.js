@@ -16,6 +16,18 @@ test('dashboard and REST API', async () => {
     assert.match(page, /Synapse/)
     assert.match(page, /app\.js/)
 
+    const favicon = await fetch(`${http.url}/favicon.ico`)
+    assert.equal(favicon.status, 200)
+    assert.equal(favicon.headers.get('content-type'), 'image/x-icon')
+    assert.ok((await favicon.arrayBuffer()).byteLength > 0)
+
+    const svgIcon = await fetch(`${http.url}/assets/favicon.svg`)
+    assert.equal(svgIcon.status, 200)
+    assert.equal(svgIcon.headers.get('content-type'), 'image/svg+xml')
+
+    const manifest = await fetch(`${http.url}/manifest.json`).then((response) => response.json())
+    assert.equal(manifest.name, 'synapse-brain')
+
     const stored = await fetch(`${http.url}/api/remember`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

@@ -258,8 +258,7 @@ export async function startHttpServer({ brain, config, attempts = 8 }) {
 
     try {
       if (pathname === '/favicon.ico') {
-        response.writeHead(204)
-        response.end()
+        await serveStatic(response, webDir, '/assets/favicon.ico')
         return
       }
 

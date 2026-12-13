@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/farithjhg/synapse-brain/main/web/assets/logo-wordmark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/farithjhg/synapse-brain/main/web/assets/logo-wordmark-light.svg" />
+    <img src="https://raw.githubusercontent.com/farithjhg/synapse-brain/main/web/assets/logo-wordmark.svg" alt="synapse-brain — a memory your AI shares across apps" width="500" />
+  </picture>
+</p>
+
 # Synapse
 
 [![CI](https://github.com/farithjhg/synapse-brain/actions/workflows/ci.yml/badge.svg)](https://github.com/farithjhg/synapse-brain/actions/workflows/ci.yml)
