@@ -225,17 +225,82 @@ Added 11 December 2026. Two prompts:
 
 **What would change.** If both show a clear gain, "memory for agents that work alone" becomes the launch angle, with these numbers in the README next to ABCD. If not, it doesn't get claimed. Either way, what the experiments show is missing (for example, memory that announces a new fact to the other agents, or a fact that belongs to one run of a loop) becomes its own item.
 
+## 9. From the Anthropic and OpenAI resources (12-13 December 2026)
+
+Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026), OpenAI's Cookbook guides on agent memory, and the openai/skills, openai/codex, openai/openai-agents-python, openai/symphony and openai/mcp-extensions repositories.
+
+**What they confirm.** Both companies draw the line Synapse draws. Anthropic: memory "should only hold what the agent can't look up again", including user preferences "or any corrections they've given"; status lives elsewhere, as a pointer. OpenAI's Cookbook: "Use memory for stable process lessons and user preferences. Keep case-specific facts in reviewed artifacts", and "inspect generated memory before relying on it". Codex's own docs recommend asking the agent to update AGENTS.md after a correction "so future sessions inherit the fix", which is what item 6 automates.
+
+**Where Synapse stands apart.** Claude Code and Codex now ship their own memory, each inside its own app. Claude Managed Agents hosts a memory store. Synapse is the one memory shared across apps and agents (the Kiro correction answering in Claude Code). That is the message.
+
+### 9a. Read-only mode
+
+**Problem.** Anthropic's guide stresses a read-only store when the agent handles external content (emails, webhooks, web pages). A malicious text could otherwise make an agent remember something false. Synapse has no such mode, and agents that work alone (item 8, Symphony) make it matter.
+
+**Design.** `SYNAPSE_READ_ONLY=1` (and a config setting) hides `remember`, `forget`, `relate`, `feedback` and `review`'s apply and discard, and refuses them if called. `recall`, `search`, `traverse` and `stats` still work. The MCP instructions say memory is read-only here.
+
+**Tests.** In read-only mode the write tools are not listed and refuse when called; recall still answers.
+
+### 9b. Rules never land in a temporary clone
+
+**Problem.** Item 6 writes a promoted project fact into the project's CLAUDE.md or AGENTS.md, at the folder Synapse last ran in. Symphony (and other orchestrators) run each issue in a fresh clone under a temp folder that is deleted when the issue closes. A rule would be lost there, or slip into that issue's pull request unasked.
+
+**Design.** Don't record a project folder under the system temp folder, or one that a later run shows is gone. Prefer the folder seen most often. With none left, the `promote` proposal says it can't be written here and shows the line to add by hand.
+
+**Tests.** A project seen only in a temp folder gets no rule written; a proposal shows the line instead.
+
+### 9c. Codex and Kiro get the same setup as Claude Code
+
+- **Hook.** Codex has `UserPromptSubmit` hooks (`~/.codex/hooks.json` or `[hooks]` in `config.toml`), and their output reaches the model as context, as in Claude Code. `init` adds the same reminder there. Codex asks the user to trust new hooks with `/hooks`; `init` says so.
+- **Global rules.** Item 6 writes global rules only to `~/.claude/CLAUDE.md`. Write them also to `~/.codex/AGENTS.md` and to a Synapse file in `~/.kiro/steering/` when those apps are set up, so the rule reaches every app.
+- **A real test on Codex first.** Connect 0.3.0 to Codex and check: the entry `init` writes, whether Codex starts the server in the repository folder (memory per project depends on it; Codex has a `cwd` option, which suggests it may not), and recall and remember from a Codex session. Fix what fails before the rest.
+
+### 9d. Many agents on one memory
+
+**Problem.** Symphony runs one Codex per issue, in parallel; each starts its own Synapse on the same SQLite file. WAL and a 5-second busy timeout should cope, but it has never been tested under that load.
+
+**Design.** A test with 10 processes remembering and recalling at once: no lost writes, no "database is locked" errors reaching the agent, recall times stay reasonable. Fix what it shows.
+
+### 9e. Symphony as the test bench for item 8b
+
+Every Symphony workspace is a clone of the same repository, so memory keyed by git remote already shares one memory across them. Run item 8b there: several similar issues on a test repository, with and without Synapse, counting what one agent rediscovers that another already learned. Depends on 9c (Codex) and 9d (many processes).
+
+### 9f. Skills
+
+- **A Synapse skill** (the open Agent Skills format, used by Codex and Claude Code): when to recall, what to remember, how to give feedback, when to pass `scope: "global"`. It loads when a task starts instead of sitting in context. It can ship in the Codex plugin (9g).
+- **Promote to a skill, not only to a line.** Several facts that keep helping on one topic (how to deploy this repository) could be offered as one skill, loaded only for that kind of task, instead of several lines in CLAUDE.md read in every session. After item 6 has real use.
+
+### 9g. A Codex plugin
+
+A Codex plugin can bundle an MCP server, hooks and skills in one install, and appears in its catalog. A "synapse" plugin: the server, the reminder hook and the skill. Check the current plugin format first (openai/skills is deprecated in favour of the Plugins repository).
+
+### 9h. Agents SDK example and a Cookbook guide
+
+The OpenAI Agents SDK accepts MCP servers, so its agents can use Synapse today. Its `Sessions` keep short-term history; long-term memory is left to each app. An example in this repository (`examples/openai-agents-sdk/`): an agent that keeps a correction between two runs, with `SYNAPSE_PROJECT` set, since the SDK starts the server from the app, not the repository. Then a guide for the OpenAI Cookbook, which takes community contributions (the SDK itself doesn't take outside pull requests).
+
+### 9i. The message
+
+README and launch kit lead with "one memory shared by your AI apps and agents", citing the two guides above for where the line between memory and status goes.
+
+### 9j. ChatGPT, later
+
+OpenAI's MCP Extensions let a remote MCP server feel native in ChatGPT: a sidebar entry (the memory map), composer mentions (add a fact to a message), forms (approve the review queue). It is the road to people who don't code. It needs the online mode with OAuth and account recovery first, and works only in ChatGPT, so it waits.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
-2. **0.3.0:** memory per project (item 2). The other two depend on it: the hook uses the project, and facts about code lose trust faster.
-3. **0.3.0:** a wrong fact stops answering at once (item 5) and a fact that keeps helping becomes a rule (item 6), both added before the release. The promotion thresholds (5 helpful, 14 days) get tuned on real feedback.
-4. **0.3.1:** dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d). All three are small.
-5. **0.3.x:** the personal-memory benchmark in English and Spanish (7a). It comes before any threshold change, and before trust that grows changes which facts may answer.
-6. **0.3.x:** Spanish in keyword mode (7e), measured with 7a's Spanish set.
-7. **0.3.x:** trust that grows (item 4). It is small once item 2 exists.
-8. **0.3.x:** the recall hook (item 3), opt-in, made the default only if the measurement supports it.
-9. **Before the next launch post:** the loop and parallel-agent experiments (item 8). They decide whether the launch talks about agents that work alone.
+2. **0.3.0:** memory per project (item 2), a wrong fact stops answering at once (item 5), a fact that keeps helping becomes a rule (item 6). Done. The promotion thresholds (5 helpful, 14 days) get tuned on real feedback.
+3. **0.3.1, small fixes and safety, in this order:**
+   1. The real test on Codex (9c), first: it may turn up fixes that belong in 0.3.1.
+   2. Rules never land in a temporary clone (9b): it is a bug in a released feature.
+   3. Read-only mode (9a).
+   4. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
+   5. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
+4. **0.3.2:** many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example (9h), and the message (9i).
+5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
+6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
+7. **0.3.x:** trust that grows (item 4), then the recall hook (item 3), opt-in, made the default only if the measurement supports it. Codex can call an MCP tool from a hook, which may make item 3 simpler there.
+8. **Later:** promote to a skill (9f), after item 6 has real use; ChatGPT through MCP Extensions (9j), after the online mode has OAuth.
 
 ## What we don't copy
 
