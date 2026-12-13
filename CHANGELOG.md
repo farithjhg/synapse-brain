@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.
+
 ## 0.3.0
 
 **Memory per project.** Upgrading changes nothing at first: every fact stored before 0.3 is global, and outside a git repository everything stays global.
