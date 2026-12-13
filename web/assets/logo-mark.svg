@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="core-grad" cx="38%" cy="35%" r="65%">
+      <stop offset="0%" stop-color="#f0fffd" />
+      <stop offset="45%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#0d9488" />
+    </radialGradient>
+    <radialGradient id="core-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.4" />
+      <stop offset="100%" stop-color="#5eead4" stop-opacity="0" />
+    </radialGradient>
+    <linearGradient id="spine-grad" x1="14" y1="49" x2="51" y2="14" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2dd4bf" />
+      <stop offset="50%" stop-color="#5eead4" />
+      <stop offset="100%" stop-color="#eafffb" />
+    </linearGradient>
+    <linearGradient id="branch-tl" x1="32" y1="32" x2="14" y2="17" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.95" />
+    </linearGradient>
+    <linearGradient id="branch-br" x1="32" y1="32" x2="49" y2="48" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.85" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.95" />
+    </linearGradient>
+  </defs>
+
+  <circle cx="32" cy="32" r="20" fill="url(#core-glow)" />
+
+  <!-- Subtle cross-constellation edges -->
+  <path d="M14 17 Q32 10 51 14" stroke="#a78bfa" stroke-width="1" stroke-opacity="0.3" stroke-linecap="round" />
+  <path d="M14 17 Q10 33 14 49" stroke="#78aad9" stroke-width="1" stroke-opacity="0.22" stroke-linecap="round" />
+  <path d="M49 48 Q32 54 14 49" stroke="#5eead4" stroke-width="1" stroke-opacity="0.26" stroke-linecap="round" />
+
+  <!-- Bilateral neural pathways (dendritic X-nexus, non-pinwheel) -->
+  <path d="M14 49 C 19 37, 25 34, 32 32 C 39 30, 44 25, 51 14" stroke="url(#spine-grad)" stroke-width="2.4" stroke-linecap="round" />
+  <path d="M32 32 C 24 27, 19 23, 14 17" stroke="url(#branch-tl)" stroke-width="2.1" stroke-linecap="round" />
+  <path d="M32 32 C 40 37, 45 41, 49 48" stroke="url(#branch-br)" stroke-width="2.1" stroke-linecap="round" />
+
+  <!-- Precision synaptic cleft / halo arcs -->
+  <path d="M21 24 A13.5 13.5 0 0 1 40 21" stroke="#5eead4" stroke-width="1.35" stroke-opacity="0.65" stroke-linecap="round" />
+  <path d="M43 40 A13.5 13.5 0 0 1 24 43" stroke="#a78bfa" stroke-width="1.35" stroke-opacity="0.6" stroke-linecap="round" />
+
+  <!-- Satellite nodes -->
+  <circle cx="14" cy="17" r="4.6" fill="#a78bfa" fill-opacity="0.2" />
+  <circle cx="14" cy="17" r="3.2" fill="#a78bfa" />
+  <circle cx="13.2" cy="16.2" r="1" fill="#ede9fe" fill-opacity="0.85" />
+
+  <circle cx="51" cy="14" r="5.2" fill="#5eead4" fill-opacity="0.22" />
+  <circle cx="51" cy="14" r="3.7" fill="#5eead4" />
+  <circle cx="50" cy="13" r="1.2" fill="#f0fffd" fill-opacity="0.9" />
+
+  <circle cx="49" cy="48" r="4.6" fill="#a78bfa" fill-opacity="0.2" />
+  <circle cx="49" cy="48" r="3.2" fill="#a78bfa" />
+  <circle cx="48.2" cy="47.2" r="1" fill="#ede9fe" fill-opacity="0.85" />
+
+  <circle cx="14" cy="49" r="4.8" fill="#2dd4bf" fill-opacity="0.2" />
+  <circle cx="14" cy="49" r="3.4" fill="#2dd4bf" />
+  <circle cx="13.2" cy="48.2" r="1.1" fill="#f0fffd" fill-opacity="0.85" />
+
+  <!-- Central memory core -->
+  <circle cx="32" cy="32" r="7.8" fill="url(#core-grad)" />
+  <circle cx="29.8" cy="29.8" r="2.1" fill="#ffffff" fill-opacity="0.72" />
+</svg>

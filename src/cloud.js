@@ -43,8 +43,10 @@ const MIME = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
+  '.ico': 'image/x-icon',
 }
 
 const SECURITY_HEADERS = {
@@ -396,7 +398,10 @@ export function createCloudServer({ config, options = {} }) {
 
       if (request.method !== 'GET') return send(response, 404, { error: 'not found' })
       if (path === '/') return serveFile(response, cloudDir, 'index.html')
+      if (path === '/favicon.ico') return serveFile(response, webDir, 'assets/favicon.ico')
+      if (path === '/manifest.json') return serveFile(response, webDir, 'manifest.json')
       if (path === '/style.css') return serveFile(response, webDir, 'style.css')
+      if (path.startsWith('/assets/')) return serveFile(response, webDir, path.slice(1))
       if (path.startsWith('/cloud/')) return serveFile(response, cloudDir, path.slice('/cloud/'.length))
       return send(response, 404, { error: 'not found' })
     } catch (error) {
