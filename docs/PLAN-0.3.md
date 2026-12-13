@@ -227,7 +227,7 @@ Added 11 December 2026. Two prompts:
 
 ## 9. From the Anthropic and OpenAI resources (12-13 December 2026)
 
-Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026), OpenAI's Cookbook guides on agent memory, and the openai/skills, openai/codex, openai/openai-agents-python, openai/symphony and openai/mcp-extensions repositories.
+Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026), OpenAI's Cookbook guides on agent memory, and the openai/skills, openai/codex, openai/openai-agents-python, openai/symphony and openai/mcp-extensions repositories; on 13 December also openai/codex-plugin-cc, openai/codex-security, openai/openai-agents-js, openai/evals and openai/openai-realtime-agents.
 
 **What they confirm.** Both companies draw the line Synapse draws. Anthropic: memory "should only hold what the agent can't look up again", including user preferences "or any corrections they've given"; status lives elsewhere, as a pointer. OpenAI's Cookbook: "Use memory for stable process lessons and user preferences. Keep case-specific facts in reviewed artifacts", and "inspect generated memory before relying on it". Codex's own docs recommend asking the agent to update AGENTS.md after a correction "so future sessions inherit the fix", which is what item 6 automates.
 
@@ -254,6 +254,7 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 - **Hook.** Codex has `UserPromptSubmit` hooks (`~/.codex/hooks.json` or `[hooks]` in `config.toml`), and their output reaches the model as context, as in Claude Code. `init` adds the same reminder there. Codex asks the user to trust new hooks with `/hooks`; `init` says so.
 - **Global rules.** Item 6 writes global rules only to `~/.claude/CLAUDE.md`. Write them also to `~/.codex/AGENTS.md` and to a Synapse file in `~/.kiro/steering/` when those apps are set up, so the rule reaches every app.
 - **A real test on Codex first.** Connect 0.3.0 to Codex and check: the entry `init` writes, whether Codex starts the server in the repository folder (memory per project depends on it; Codex has a `cwd` option, which suggests it may not), and recall and remember from a Codex session. Fix what fails before the rest.
+- **First results (13 December 2026, on a Mac, Codex CLI 0.175.0).** `codex mcp list` sees the server and shows no `cwd`, so memory per project depends on Codex starting it in the repository folder (still to check with `codex exec`). `init --dry-run` says "would add" when it would replace an older entry (bare `npx` instead of the full path): the dry run should say "would replace", as the real run does.
 
 ### 9d. Many agents on one memory
 
@@ -286,17 +287,36 @@ README and launch kit lead with "one memory shared by your AI apps and agents", 
 
 OpenAI's MCP Extensions let a remote MCP server feel native in ChatGPT: a sidebar entry (the memory map), composer mentions (add a fact to a message), forms (approve the review queue). It is the road to people who don't code. It needs the online mode with OAuth and account recovery first, and works only in ChatGPT, so it waits.
 
+### 9k. Claude Code and Codex on one memory (codex-plugin-cc)
+
+**Why.** OpenAI's `codex-plugin-cc` (about 36k stars) lets Claude Code hand work to Codex in the same repository: `/codex:review`, `/codex:rescue`, `/codex:transfer`, and an optional `Stop` hook where Codex reviews each Claude answer. `/codex:transfer` moves the conversation history, not what was learned. With Synapse set up in both, they share the project's memory: a correction given to Claude answers in Codex, and the other way round. It is the clearest demo of "one memory shared by your AI apps" (9i).
+
+**Test.** With 9c done: Claude Code remembers a project fact and a correction, `/codex:rescue` gets a task that needs them, and the Codex run recalls them (same project key, since both start in the repository). Then the reverse. A findings note from the review gate can be remembered as a correction.
+
+**Then.** A README paragraph, "Claude Code and Codex, one memory", and a post with the test as evidence.
+
+### 9l. A security scan of Synapse
+
+OpenAI's `codex-security` (`cs scan .`) finds, validates and fixes vulnerabilities. Run it on Synapse, which writes CLAUDE.md and AGENTS.md files (item 6), serves a local dashboard and, in the online mode, holds other people's memory. Fix what it confirms; note in the changelog that the scan was run.
+
+### 9m. The Agents SDK example in JavaScript
+
+The Agents SDK also ships for JavaScript (`@openai/agents`, with MCP and Sessions). Synapse is Node, so the example in 9h is written in JavaScript first; Python after, if asked.
+
+Read and left out: `openai/evals` (our ABCD eval already measures what matters, and the registry now takes only model-graded YAML evals) and `openai/openai-realtime-agents` (a voice demo).
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
 2. **0.3.0:** memory per project (item 2), a wrong fact stops answering at once (item 5), a fact that keeps helping becomes a rule (item 6). Done. The promotion thresholds (5 helpful, 14 days) get tuned on real feedback.
 3. **0.3.1, small fixes and safety, in this order:**
-   1. The real test on Codex (9c), first: it may turn up fixes that belong in 0.3.1.
+   1. The real test on Codex (9c), first: it may turn up fixes that belong in 0.3.1. Then Claude Code and Codex on one memory through codex-plugin-cc (9k), with its README paragraph and post. The dry run says "would replace" when it would replace an entry.
    2. Rules never land in a temporary clone (9b): it is a bug in a released feature.
    3. Read-only mode (9a).
    4. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
    5. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
-4. **0.3.2:** many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example (9h), and the message (9i).
+   6. A security scan with codex-security (9l), before the release.
+4. **0.3.2:** many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
 5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
 6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
 7. **0.3.x:** trust that grows (item 4), then the recall hook (item 3), opt-in, made the default only if the measurement supports it. Codex can call an MCP tool from a hook, which may make item 3 simpler there.
