@@ -305,6 +305,27 @@ The Agents SDK also ships for JavaScript (`@openai/agents`, with MCP and Session
 
 Read and left out: `openai/evals` (our ABCD eval already measures what matters, and the registry now takes only model-graded YAML evals) and `openai/openai-realtime-agents` (a voice demo).
 
+## 10. A newer fact in other words replaces the old one (14 December 2026)
+
+**Source.** Google's "Why your AI agent keeps forgetting" (dev.to, Frank Guan, Nov 2026), the companion to Gemini's Memory Bank: "RAG is still the right tool for searching a knowledge base. Memory is a different job: keeping facts about a user current as they change." Its test: "I'm in New York", later "I moved to San Francisco", then "Where do I live now?". Commenters asked for a correction path and a `superseded_by` field, which Synapse has (feedback `wrong`, `replaces`, history).
+
+**Problem.** Run on 0.3.0:
+
+| Case | What the agent stores | "Where does X live now?" |
+|---|---|---|
+| A | The same question with the new answer | San Francisco (New York kept as history) |
+| B | Another question ("Where did Luis move to?"), no `replaces` | **New York**, as a confident answer |
+| C | Another question, with `replaces` | San Francisco |
+
+B is the likely one: the agent words the move differently and forgets `replaces`. Synapse stores it without a word and keeps answering the old fact.
+
+**Design.**
+- **On remember.** When a new fact is about the same subject as a stored one (its question matches the stored fact's well) and the answers differ, the result says so: `mayReplace: { id, question }` and a line "This may replace "Where does Luis live?". If it does, remember again with replaces." Nothing is retired on a guess.
+- **On recall.** When two matching facts about the same subject disagree, recall returns no confident answer: both are shown, newest first, and the note asks the agent to pick and pass `replaces`, or ask the user.
+- **In review.** A conflict nobody settled within a day becomes a proposal, kind `conflict`: apply retires the older fact (replaced by the newer), discard keeps both.
+
+**Tests.** Case B: remember warns; recall gives no confident "New York"; applying the proposal makes "San Francisco" the answer and keeps "New York" as history. Two facts on different subjects that share words (where Luis lives, where Luis works) raise no conflict. The case joins the personal-memory benchmark (7a).
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
@@ -312,10 +333,11 @@ Read and left out: `openai/evals` (our ABCD eval already measures what matters, 
 3. **0.3.1, small fixes and safety, in this order:**
    1. The real test on Codex (9c), first: it may turn up fixes that belong in 0.3.1. Then Claude Code and Codex on one memory through codex-plugin-cc (9k), with its README paragraph and post. The dry run says "would replace" when it would replace an entry.
    2. Rules never land in a temporary clone (9b): it is a bug in a released feature.
-   3. Read-only mode (9a).
-   4. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
-   5. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
-   6. A security scan with codex-security (9l), before the release.
+   3. A newer fact in other words replaces the old one (item 10): it is the test people use to judge a memory.
+   4. Read-only mode (9a).
+   5. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
+   6. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
+   7. A security scan with codex-security (9l), before the release.
 4. **0.3.2:** many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
 5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
 6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
