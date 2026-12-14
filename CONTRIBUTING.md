@@ -75,4 +75,4 @@ npm's Trusted Publisher entry for `release.yml` must have **npm publish** ticked
 
 ## Reporting bugs
 
-Open an issue with the steps to reproduce, what you expected and what happened. For recall problems, include the stored facts, the question, and the `basis` part of the recall result. Security problems go through [SECURITY.md](SECURITY.md), not public issues.
+Open an issue with the steps to reproduce, what you expected and what happened. For recall problems, include the stored facts, the question, and the `basis` part of the recall result. Security problems go through [SECURITY.md](SECURITY.md), not public issues. Questions and ideas go in [Discussions](https://github.com/farithjhg/synapse-brain/discussions).

@@ -12,6 +12,7 @@
 - **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
 - **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
 - **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
+- **Questions and ideas have a home:** [GitHub Discussions](https://github.com/farithjhg/synapse-brain/discussions), linked from the README and the new-issue page.
 - **Hardening from an outside code review.**
   - The memory database (and its `-wal` and `-shm` files), `config.json` and the online mode's accounts database are created readable by their owner only. On macOS and Linux they used to be readable by every account on the computer. Existing files are tightened when opened.
   - A malformed `%` escape in a path answers 400 (local API) or "unknown memory" (online), not a server error.

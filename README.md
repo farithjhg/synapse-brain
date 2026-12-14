@@ -164,13 +164,17 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 
 [![Synapse MCP server](https://mcprush.com/badge/farithjhg-synapse-mcp/card.svg)](https://mcprush.com/to/farithjhg-synapse-mcp?ref=badge)
 
+## Questions and ideas
+
+Ask questions, share how you use Synapse and suggest ideas in [Discussions](https://github.com/farithjhg/synapse-brain/discussions). Bugs go in [issues](https://github.com/farithjhg/synapse-brain/issues).
+
 ## Development
 
 ```bash
-npm test                              # 66 tests, no dependencies to install
+npm test                              # 135 tests, no dependencies to install
 node scripts/scale-bench.mjs 10000    # speed at size
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout, style and how to benchmark recall changes, [CHANGELOG.md](CHANGELOG.md) for releases, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
-MIT licensed. Issues and pull requests welcome.
+MIT licensed. Issues, discussions and pull requests welcome.
