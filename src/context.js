@@ -1,5 +1,6 @@
 import { newId } from './db.js'
 import { entityKey, extractEntities, normalizeText, wordTokens } from './embed.js'
+import { ruleLine } from './rules.js'
 
 /**
  * The context graph around the fact neurons, modelled on AWS Context's design:
@@ -278,7 +279,12 @@ function applyProposal(brain, proposal, input, now) {
     }
     case 'promote': {
       if (!proposal.neuronId || !store.getNeuron(proposal.neuronId)) return { note: 'The fact no longer exists.' }
-      return brain.promote(proposal.neuronId, payload.file)
+      // The file named when it was offered, unless that folder is gone or a
+      // temporary clone; then the project's folder known now, if any.
+      const neuron = store.getNeuron(proposal.neuronId)
+      const file = brain._usableRulesFile(payload.file) ? payload.file : brain._promotionTarget(neuron)
+      if (!file) return { manual: true, line: payload.line ?? ruleLine(neuron), note: 'No folder of this project is known outside a temporary clone. Add the line to its CLAUDE.md or AGENTS.md by hand.' }
+      return brain.promote(proposal.neuronId, file)
     }
     case 'outdated':
       // Already out of recall: applying confirms it stays in history.
@@ -521,14 +527,19 @@ export function enrich(brain, { now = Date.now(), linkBudget = 200, questionsCon
     if (!neuron || now - (neuron.taughtAt ?? neuron.createdAt ?? now) < minAge) continue
     // Offered once: a person who discarded it wants it kept as a memory.
     if (store.lastProposalFor('promote', id)) continue
+    if (!brain.rulesFiles) continue
     const file = brain._promotionTarget(neuron)
-    if (!file) continue
+    // No folder of the project is known outside a temporary clone (a task
+    // workspace that will be deleted): the line is shown to add by hand.
+    const line = file ? null : ruleLine(neuron)
     propose(store, {
       kind: 'promote',
       neuronId: id,
       subject: neuron.question,
-      reason: `Helped ${count.helpful} times and never marked wrong. Apply to write it into ${file} as a standing rule, so it applies every time without recall (recall still answers it, for other apps). If code can check it (a format, an import), ask your agent for a lint rule or a test instead. Discard to keep it as a memory.`,
-      payload: { file },
+      reason: file
+        ? `Helped ${count.helpful} times and never marked wrong. Apply to write it into ${file} as a standing rule, so it applies every time without recall (recall still answers it, for other apps). If code can check it (a format, an import), ask your agent for a lint rule or a test instead. Discard to keep it as a memory.`
+        : `Helped ${count.helpful} times and never marked wrong. Synapse has only seen this project in a temporary clone, so it won't write the rule there. Add this line to the project's CLAUDE.md or AGENTS.md by hand, or run Synapse once from the project's own folder and apply then: ${line}. Discard to keep it as a memory.`,
+      payload: file ? { file } : { file: null, line },
     }, now)
     report.promote += 1
   }

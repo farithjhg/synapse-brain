@@ -1,6 +1,6 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
+import { dirname, join, resolve, sep } from 'node:path'
 
 /**
  * Standing rules: facts that kept helping, written into an agent app's
@@ -19,6 +19,34 @@ const HEADER = [
 ]
 
 const marker = (id) => `<!-- synapse:${id} -->`
+
+/**
+ * Folders that hold temporary clones: the system temp folder (and, on macOS,
+ * the per-user temp folders under /var/folders). Orchestrators such as
+ * Symphony run each task in a fresh clone there and delete it afterwards, so
+ * a rule written there would be lost, or slip into that task's pull request.
+ */
+export function temporaryRoots({ platform = process.platform, temp = tmpdir() } = {}) {
+  const roots = new Set([resolve(temp)])
+  try {
+    roots.add(realpathSync(temp))
+  } catch {}
+  if (platform !== 'win32') for (const root of ['/tmp', '/private/tmp', '/var/tmp']) roots.add(root)
+  if (platform === 'darwin') for (const root of ['/var/folders', '/private/var/folders']) roots.add(root)
+  return [...roots]
+}
+
+/** Whether a folder is inside one of `roots`. */
+export function isTemporaryFolder(folder, roots = temporaryRoots()) {
+  if (!folder) return false
+  const path = resolve(String(folder))
+  const fold = (value) => (process.platform === 'win32' ? value.toLowerCase() : value)
+  return roots.some((root) => {
+    const base = fold(resolve(root))
+    const target = fold(path)
+    return target === base || target.startsWith(base.endsWith(sep) ? base : base + sep)
+  })
+}
 
 /** The instructions file of a project folder: CLAUDE.md, else an existing AGENTS.md, else a new CLAUDE.md. */
 export function rulesFileFor(folder) {

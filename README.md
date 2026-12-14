@@ -110,7 +110,7 @@ A project is a git repository, named by its remote (`github.com/you/app`), so ev
 
 A fact that helped 5 times, was never marked wrong or outdated, and was taught at least 2 weeks ago is offered in Review as a standing rule. Applying it writes one line into a marked section of an instructions file, so it applies every time instead of depending on recall:
 
-- a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has;
+- a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has, in the folder Synapse has run in most. Never into a temporary clone (an orchestrator's per-task workspace under the system temp folder): if that is the only place Synapse has seen the project, the review shows the line to add by hand;
 - a global fact goes into `~/.claude/CLAUDE.md`.
 
 Recall still answers it, for apps that don't read that file. Delete its line and it becomes a plain memory again. Forgetting the fact, or marking it wrong or outdated, removes the line. It is always a proposal: each line there costs context in every session, so you decide. If code can check the rule (a format, an import), ask your agent for a lint rule or a test instead. The thresholds are `brain.promoteAfterHelpful` and `brain.promoteAfterDays` in `config.json`.

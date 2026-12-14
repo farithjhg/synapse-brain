@@ -4,6 +4,7 @@
 
 - **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.
 - **`init --dry-run` says "would replace"** when it would update an entry an earlier init wrote (a bare `npx` becoming the full path, say), instead of "would add". Found testing Codex on a Mac.
+- **Rules never land in a temporary clone.** A project fact offered as a rule was written into the folder Synapse last ran in. When that was an orchestrator's per-task clone (Symphony and others work in fresh clones under the system temp folder and delete them), the rule was lost or slipped into that task's pull request. Synapse now never records a folder under the system temp folder (on macOS also `/var/folders`), counts the runs seen in each other folder and writes to the one seen most that still exists. With none, the review shows the line to add by hand. An offer made by 0.3.0 that names a clone is written to the project's own folder when applied.
 
 ## 0.3.0
 

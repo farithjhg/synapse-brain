@@ -1283,7 +1283,7 @@ function renderProposals(queue) {
         actions.append(keep)
       }
     } else {
-      const apply = el('button', 'btn subtle', retiredAlready ? 'Confirm' : (APPLY_LABEL[proposal.kind] ?? 'Apply'))
+      const apply = el('button', 'btn subtle', retiredAlready ? 'Confirm' : proposal.kind === 'promote' && proposal.payload && !proposal.payload.file ? 'I added it' : (APPLY_LABEL[proposal.kind] ?? 'Apply'))
       apply.type = 'button'
       apply.addEventListener('click', () => decide('apply'))
       actions.append(apply)

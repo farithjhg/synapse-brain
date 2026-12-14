@@ -34,7 +34,8 @@ import { DEFAULTS as CONFIG_DEFAULTS, loadConfig, resolveApiKey } from './config
 import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, writeConfigFile } from './settings-store.js'
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
 import { projectLabel, resolveProject } from './project.js'
-import { addRule, globalRulesFile, hasRule, removeRule, rulesFileFor } from './rules.js'
+import { dirname } from 'node:path'
+import { addRule, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
 const DAY_MS = 86_400_000
@@ -338,8 +339,15 @@ export class Brain {
     this.project = options.project ? resolveProject(options.project) : null
     // Where the project lives on this computer, so a fact that keeps helping
     // can be written into its CLAUDE.md or AGENTS.md as a standing rule.
-    if (this.project && options.projectRoot) {
+    // A temporary clone (an orchestrator's per-task workspace) is never
+    // recorded: a rule written there would be lost with it. Each other folder
+    // counts the runs seen there, so the one used most is the one written to.
+    this.temporaryRoots = options.temporaryRoots ?? temporaryRoots()
+    if (this.project && options.projectRoot && !isTemporaryFolder(options.projectRoot, this.temporaryRoots)) {
       try {
+        const roots = this._projectRoots(this.project)
+        roots[options.projectRoot] = (roots[options.projectRoot] ?? 0) + 1
+        this.store.metaSet(`project_roots:${this.project}`, JSON.stringify(roots))
         this.store.metaSet(`project_root:${this.project}`, options.projectRoot)
       } catch {
         // A read-only memory still works; it just can't offer promotions here.
@@ -1114,8 +1122,34 @@ export class Brain {
   _promotionTarget(neuron) {
     if (!this.rulesFiles || !neuron) return null
     if (!neuron.scope) return globalRulesFile()
-    const root = this.store.metaGet(`project_root:${neuron.scope}`)
-    return root && existsSync(root) ? rulesFileFor(root) : null
+    const root = this._projectFolder(neuron.scope)
+    return root ? rulesFileFor(root) : null
+  }
+
+  /** Folders a project was seen in, with how many runs each: { path: count }. */
+  _projectRoots(project) {
+    let roots = {}
+    try {
+      const saved = JSON.parse(this.store.metaGet(`project_roots:${project}`) ?? '{}')
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) roots = saved
+    } catch {}
+    // Recorded by 0.3.0, before folders were counted.
+    const legacy = this.store.metaGet(`project_root:${project}`)
+    if (legacy && !(legacy in roots)) roots[legacy] = 1
+    return roots
+  }
+
+  /** The project's folder on this computer: the one seen most that still exists and isn't a temporary clone. */
+  _projectFolder(project) {
+    const usable = Object.entries(this._projectRoots(project))
+      .filter(([path]) => existsSync(path) && !isTemporaryFolder(path, this.temporaryRoots))
+      .sort((a, b) => b[1] - a[1])
+    return usable[0]?.[0] ?? null
+  }
+
+  /** Whether a rules file can still be written: its folder exists and isn't a temporary clone. */
+  _usableRulesFile(file) {
+    return Boolean(file) && existsSync(dirname(file)) && !isTemporaryFolder(file, this.temporaryRoots)
   }
 
   /** Write a fact into an instructions file as a standing rule. */

@@ -1,10 +1,10 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { tempDir, testBrain, testConfig } from './helpers.js'
 import { Brain } from '../src/brain.js'
-import { addRule, hasRule, removeRule, rulesFileFor } from '../src/rules.js'
+import { addRule, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from '../src/rules.js'
 
 const DAY = 86_400_000
 
@@ -23,7 +23,8 @@ function projectBrain() {
   const repo = join(dir, 'repo')
   mkdirSync(join(repo, '.git'), { recursive: true })
   writeFileSync(join(repo, 'CLAUDE.md'), '# My project\n\nHand-written notes.\n')
-  const brain = new Brain({ config: testConfig(dir), project: 'github.com/acme/app', projectRoot: repo })
+  // The test folders live under the system temp folder; treat none as temporary here.
+  const brain = new Brain({ config: testConfig(dir), project: 'github.com/acme/app', projectRoot: repo, temporaryRoots: [] })
   return { brain, repo }
 }
 
@@ -141,4 +142,66 @@ test('a hosted memory never offers rules', () => {
   } finally {
     brain.close()
   }
+})
+
+test('a project seen only in a temporary clone gets no rule written; the line is shown instead', () => {
+  const dir = tempDir()
+  const clone = join(dir, 'workspaces', 'ISSUE-12')
+  mkdirSync(join(clone, '.git'), { recursive: true })
+  writeFileSync(join(clone, 'CLAUDE.md'), '# Clone\n')
+  const config = testConfig(dir)
+  const brain = new Brain({ config, project: 'github.com/acme/app', projectRoot: clone, temporaryRoots: [join(dir, 'workspaces')] })
+  try {
+    assert.equal(brain.store.metaGet('project_roots:github.com/acme/app'), null, 'a temporary clone is not recorded')
+    const fact = helpedFact(brain, { question: 'Which package manager does this repo use?', answer: 'pnpm.', scope: 'project' })
+    assert.equal(brain.dream().enrichment.promote, 1)
+    const offer = brain.review({ action: 'list' }).proposals.find((p) => p.kind === 'promote')
+    assert.equal(offer.payload.file, null)
+    assert.match(offer.payload.line, /Which package manager does this repo use\? pnpm\./)
+    assert.match(offer.reason, /temporary clone/)
+    const applied = brain.review({ action: 'apply', id: offer.id })
+    assert.equal(applied.manual, true)
+    assert.match(applied.line, new RegExp(`synapse:${fact.id}`))
+    assert.equal(readFileSync(join(clone, 'CLAUDE.md'), 'utf8'), '# Clone\n', 'nothing written into the clone')
+    assert.equal(brain.store.getPromotion(fact.id), null)
+  } finally {
+    brain.close()
+  }
+})
+
+test('the folder seen most wins, a deleted folder is skipped, and an offer naming a clone is redirected', () => {
+  const dir = tempDir()
+  const config = testConfig(dir)
+  const project = 'github.com/acme/app'
+  const workspaces = join(dir, 'workspaces')
+  const [main, other, clone] = [join(dir, 'main'), join(dir, 'other'), join(workspaces, 'ISSUE-7')]
+  for (const folder of [main, other, clone]) mkdirSync(join(folder, '.git'), { recursive: true })
+  for (const root of [main, main, other, clone]) new Brain({ config, project, projectRoot: root, temporaryRoots: [workspaces] }).close()
+  const brain = new Brain({ config, project, temporaryRoots: [workspaces] })
+  try {
+    assert.deepEqual(JSON.parse(brain.store.metaGet(`project_roots:${project}`)), { [main]: 2, [other]: 1 })
+    const fact = helpedFact(brain, { question: 'Which port does the API use?', answer: '8080.', scope: 'project' })
+    assert.equal(brain._promotionTarget(brain.store.getNeuron(fact.id)), join(main, 'CLAUDE.md'))
+    rmSync(main, { recursive: true, force: true })
+    assert.equal(brain._promotionTarget(brain.store.getNeuron(fact.id)), join(other, 'CLAUDE.md'))
+
+    // An offer made by 0.3.0 that named the clone's file writes to the project's folder instead.
+    brain.dream()
+    const offer = brain.review({ action: 'list' }).proposals.find((p) => p.kind === 'promote')
+    brain.store.db.prepare('UPDATE proposals SET payload = ? WHERE id = ?').run(JSON.stringify({ file: join(clone, 'CLAUDE.md') }), offer.id)
+    const applied = brain.review({ action: 'apply', id: offer.id })
+    assert.equal(applied.file, join(other, 'CLAUDE.md'))
+    assert.ok(hasRule(join(other, 'CLAUDE.md'), fact.id))
+    assert.ok(!existsSync(join(clone, 'CLAUDE.md')))
+  } finally {
+    brain.close()
+  }
+})
+
+test('temporary folders: the system temp folder and macOS per-user temp folders', () => {
+  const roots = temporaryRoots({ platform: 'darwin', temp: '/var/folders/xy/abc/T' })
+  assert.ok(isTemporaryFolder('/private/var/folders/xy/abc/T/symphony/ISSUE-1', roots))
+  assert.ok(isTemporaryFolder('/tmp/clone', roots))
+  assert.ok(!isTemporaryFolder('/Users/ana/code/app', roots))
+  assert.ok(!isTemporaryFolder('/tmpfiles/app', roots), 'a folder that only starts with the same letters is not inside')
 })
