@@ -36,7 +36,7 @@ Usage:
       --all                     include apps that were not detected
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
-      --no-hook                 don't add the Claude Code hook that reminds Claude to use memory with every prompt
+      --no-hook                 don't add the hook (Claude Code, Codex) that reminds the agent to use memory with every prompt
       --dashboard-at-login      also start the memory map (synapse serve) every time you log in
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
@@ -52,6 +52,7 @@ Usage:
 Environment:
   SYNAPSE_HOME    folder for config.json and data/ (default: ~/.synapse)
   SYNAPSE_PROJECT project for new facts and recall (default: the git repository of the current folder)
+  SYNAPSE_READ_ONLY=1  agents can recall and browse, never store or change (for agents that read outside content)
   BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
   BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
   PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)

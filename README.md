@@ -47,7 +47,7 @@ On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's
 
 Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
 
-Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`.
+Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
@@ -63,7 +63,7 @@ node src/cli.js init     # connect your apps to this checkout
 
 ## What makes it different
 
-- **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown", and your AI asks you instead of guessing.
+- **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown". Memory never hands your AI a fact nobody taught it (unless you turn on the optional LLM fallback, whose answers are marked unverified). It tells your AI to ask you rather than guess; whether it does is up to the AI.
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
 - **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts; irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
@@ -110,8 +110,8 @@ A project is a git repository, named by its remote (`github.com/you/app`), so ev
 
 A fact that helped 5 times, was never marked wrong or outdated, and was taught at least 2 weeks ago is offered in Review as a standing rule. Applying it writes one line into a marked section of an instructions file, so it applies every time instead of depending on recall:
 
-- a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has;
-- a global fact goes into `~/.claude/CLAUDE.md`.
+- a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has, in the folder Synapse has run in most. Never into a temporary clone (an orchestrator's per-task workspace under the system temp folder): if that is the only place Synapse has seen the project, the review shows the line to add by hand;
+- a global fact goes into `~/.claude/CLAUDE.md`, and also into Codex's `~/.codex/AGENTS.md` and a Kiro steering file (`~/.kiro/steering/synapse-rules.md`, always included) when those apps are installed.
 
 Recall still answers it, for apps that don't read that file. Delete its line and it becomes a plain memory again. Forgetting the fact, or marking it wrong or outdated, removes the line. It is always a proposal: each line there costs context in every session, so you decide. If code can check the rule (a format, an import), ask your agent for a lint rule or a test instead. The thresholds are `brain.promoteAfterHelpful` and `brain.promoteAfterDays` in `config.json`.
 
@@ -120,13 +120,15 @@ Recall still answers it, for apps that don't read that file. Delete its line and
 | Tool | What it does |
 | --- | --- |
 | `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown; only the current project's facts and global ones answer |
-| `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact |
+| `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact. A newer fact worded differently ("Where did Luis move to?" after "Where does Luis live?") is flagged as possibly replacing the old one |
 | `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
 | `feedback` | Mark an answer helpful, wrong or outdated (both take it out of recall) or irrelevant (not needed here; the fact is unchanged) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
 
 The server also tells agents what's worth storing: preferences, decisions, conventions, people and fixes. It tells them not to store chit-chat or guesses.
+
+**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused, and the LLM fallback stores nothing. You still edit everything from the dashboard.
 
 ## Command line
 
@@ -147,7 +149,8 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 
 ## Security
 
-- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it.
+- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it. The memory files (`synapse.db`, `config.json`, the saved key) are readable by your account only.
+- **Agents that read outside content:** run them with `SYNAPSE_READ_ONLY=1` so nothing they read can be stored as memory.
 - **Online mode:**
   - Memory links are random 256-bit tokens, stored only as hashes.
   - Every memory is a separate database.
@@ -161,13 +164,17 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 
 [![Synapse MCP server](https://mcprush.com/badge/farithjhg-synapse-mcp/card.svg)](https://mcprush.com/to/farithjhg-synapse-mcp?ref=badge)
 
+## Questions and ideas
+
+Ask questions, share how you use Synapse and suggest ideas in [Discussions](https://github.com/farithjhg/synapse-brain/discussions). Bugs go in [issues](https://github.com/farithjhg/synapse-brain/issues).
+
 ## Development
 
 ```bash
-npm test                              # 66 tests, no dependencies to install
+npm test                              # 135 tests, no dependencies to install
 node scripts/scale-bench.mjs 10000    # speed at size
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the layout, style and how to benchmark recall changes, [CHANGELOG.md](CHANGELOG.md) for releases, and [SECURITY.md](SECURITY.md) to report a vulnerability.
 
-MIT licensed. Issues and pull requests welcome.
+MIT licensed. Issues, discussions and pull requests welcome.

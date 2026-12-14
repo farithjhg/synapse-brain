@@ -234,7 +234,13 @@ test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config
   const winServer = { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\synapse\\src\\cli.js', 'mcp'] }
 
   const outcome = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
-  assert.deepEqual(outcome.results.map((result) => [result.id, result.status]), [['codex', 'added'], ['codex-note', 'added']])
+  assert.deepEqual(outcome.results.map((result) => [result.id, result.status]), [['codex', 'added'], ['codex-note', 'added'], ['codex-hook', 'added']])
+  // Codex's hooks.json has Claude Code's shape; the reminder names tools plainly, and init says to trust it.
+  const hooks = JSON.parse(readFileSync(join(codex, 'hooks.json'), 'utf8'))
+  assert.equal(hooks.hooks.UserPromptSubmit[0].hooks[0].command, hookCommand('synapse', { tools: 'plain' }))
+  assert.match(hooks.hooks.UserPromptSubmit[0].hooks[0].command, /recall \(or search\) from the synapse MCP server/)
+  assert.doesNotMatch(hooks.hooks.UserPromptSubmit[0].hooks[0].command, /mcp__/)
+  assert.match(outcome.results[2].detail, /\/hooks in Codex/)
   const text = readFileSync(configFile, 'utf8')
   assert.ok(text.startsWith(original), 'the rest of the file is kept as it was')
   assert.match(text, /\n\[mcp_servers\.synapse\]\ncommand = "C:\\\\Program Files\\\\nodejs\\\\node\.exe"\nargs = \["C:\\\\synapse\\\\src\\\\cli\.js", "mcp"\]\n$/)
@@ -244,7 +250,12 @@ test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config
   const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
   assert.equal(again.results[0].status, 'unchanged')
 
-  // An entry an earlier init wrote is updated in place, without --force.
+  // An entry an earlier init wrote is updated in place, without --force,
+  // and a dry run says it would be replaced, not added.
+  const preview = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'], dryRun: true })
+  assert.equal(preview.results[0].status, 'would-replace')
+  assert.match(formatInit(preview, { dryRun: true }), /Codex\s+would replace/)
+  assert.equal(readFileSync(configFile, 'utf8'), text)
   const updated = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'] })
   assert.equal(updated.results[0].status, 'replaced')
   writeFileSync(configFile, text)

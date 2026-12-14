@@ -1,4 +1,6 @@
+import { bounded } from './bounds.js'
 import { DatabaseSync } from 'node:sqlite'
+import { chmodSync, closeSync, existsSync, openSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
 
 const SCHEMA = `
@@ -257,9 +259,26 @@ function mapEpisode(row) {
   }
 }
 
+/** Make a file readable and writable by its owner only (a no-op on Windows, where the profile folder is already private). */
+export function ownerOnly(path) {
+  if (process.platform === 'win32' || path === ':memory:') return
+  for (const file of [path, `${path}-wal`, `${path}-shm`]) {
+    try {
+      if (existsSync(file)) chmodSync(file, 0o600)
+    } catch {
+      // A file we don't own (a shared folder) keeps its permissions.
+    }
+  }
+}
+
 export class Store {
   constructor(path) {
     this.path = path
+    // Memory is private: readable by its owner only, not by other accounts on
+    // the computer (the default umask would make it world-readable). SQLite
+    // gives its -wal and -shm files the database's permissions.
+    if (path !== ':memory:' && !existsSync(path)) closeSync(openSync(path, 'a', 0o600))
+    ownerOnly(path)
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL;')
     this.db.exec('PRAGMA synchronous = NORMAL;')
@@ -535,7 +554,7 @@ export class Store {
   }
 
   recentEpisodes(limit = 20) {
-    return this.statements.recentEpisodes.all(Math.max(1, Math.min(200, limit))).map(mapEpisode)
+    return this.statements.recentEpisodes.all(bounded(limit, 20, 1, 200)).map(mapEpisode)
   }
 
   countSynapses() {

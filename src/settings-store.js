@@ -105,7 +105,8 @@ export function writeConfigFile(path, values = {}, reset = []) {
   }
   if (existsSync(path)) copyFileSync(path, `${path}.bak`)
   const temp = `${path}.${process.pid}.tmp`
-  writeFileSync(temp, `${JSON.stringify(file, null, 2)}\n`)
+  // config.json can hold an API key: owner only.
+  writeFileSync(temp, `${JSON.stringify(file, null, 2)}\n`, { mode: 0o600 })
   renameSync(temp, path)
   return file
 }

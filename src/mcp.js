@@ -27,7 +27,7 @@ When to recall:
 What to remember (call remember with a self-contained question and a complete answer):
 - Durable facts: the user's preferences and how they like to work, project conventions and setup, decisions and their reasons, people and roles, recurring problems and their fixes.
 - When the user corrects something, remember the corrected answer with the same question; it replaces the old one, which stays as history.
-- When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history.
+- When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history, and the new one also answers the old question. If remember says the new fact may replace another (mayReplace), and it does, remember it again with replaces set to that id; if both hold, leave them.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
 
 Memory is kept per project. Facts about a project (its conventions, setup, decisions, fixes) belong to that project and answer only there; facts about the user (preferences, how they want you to work, people, general rules) are global and answer everywhere. remember picks one for you; pass scope to choose, and pass scope "global" for a fact about the user or how they want you to work. The project is the git repository Synapse was started in; if you work in another one, pass project with its folder path.
@@ -35,6 +35,13 @@ Memory is kept per project. Facts about a project (its conventions, setup, decis
 A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
 
 After recall returns a fact, call feedback with its id: helpful (it was right and you used it), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). wrong and outdated take it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+
+const READ_ONLY_NOTE = `
+
+This memory is read-only here: recall, search, traverse, stats and review (list) work; remember, feedback, forget, relate, dream and review's apply and discard are not available. Use what it holds, and tell the user about anything worth remembering instead of storing it.`
+
+// Tools that store or change memory: hidden and refused when read-only.
+const WRITE_TOOLS = new Set(['remember', 'feedback', 'forget', 'relate', 'dream'])
 
 const textResult = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -185,7 +192,7 @@ const TOOLS = [
     name: 'review',
     title: 'Review held changes',
     description:
-      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale, outdated or flagged facts, and facts that kept helping, offered as standing rules for CLAUDE.md or AGENTS.md); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated or wrong fact restores it.',
+      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, newer facts that may replace older ones, stale, outdated or flagged facts, and facts that kept helping, offered as standing rules for CLAUDE.md or AGENTS.md); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated or wrong fact restores it.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -231,10 +238,31 @@ const TOOLS = [
   },
 ]
 
-async function callTool(name, args, brain) {
+/** The tools an agent sees: without the ones that write when memory is read-only. */
+function toolsFor(readOnly) {
+  if (!readOnly) return TOOLS
+  return TOOLS.filter((tool) => !WRITE_TOOLS.has(tool.name)).map((tool) =>
+    tool.name === 'review'
+      ? {
+          ...tool,
+          description: 'The curation queue, read-only here: list shows changes waiting for the user\'s decision. Applying or discarding is not available.',
+          inputSchema: {
+            ...tool.inputSchema,
+            properties: Object.fromEntries(Object.entries(tool.inputSchema.properties).filter(([key]) => !['id', 'keep'].includes(key)).map(([key, value]) => [key, key === 'action' ? { ...value, enum: ['list'] } : value])),
+          },
+          annotations: { readOnlyHint: true, openWorldHint: false },
+        }
+      : tool,
+  )
+}
+
+async function callTool(name, args, brain, readOnly = false) {
+  if (readOnly && (WRITE_TOOLS.has(name) || (name === 'review' && (args.action ?? 'list') !== 'list'))) {
+    throw new Error(`memory is read-only here, so ${name === 'review' ? `review ${args.action}` : name} is not available. Tell the user instead.`)
+  }
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, project: args.project })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, project: args.project, ...(readOnly ? { learn: false } : {}) })
     case 'remember':
       return brain.remember(args)
     case 'search':
@@ -262,8 +290,10 @@ async function callTool(name, args, brain) {
  * The JSON-RPC handler shared by the stdio and HTTP transports. Returns the
  * reply for a request, or null for a notification.
  */
-export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS }) {
+export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS, readOnly }) {
   const ok = (id, result) => ({ jsonrpc: '2.0', id, result })
+  // Given here, or from the config (SYNAPSE_READ_ONLY, or mcp.readOnly), read live.
+  const isReadOnly = () => (readOnly !== undefined ? Boolean(readOnly) : Boolean(brain?.config?.mcp?.readOnly))
   const fail = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 
   return async function handle(message) {
@@ -281,18 +311,18 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
           protocolVersion: SUPPORTED_VERSIONS.has(requested) ? requested : LATEST,
           capabilities: { tools: { listChanged: false } },
           serverInfo: { name: SERVER_INFO.name, version },
-          instructions,
+          instructions: isReadOnly() ? `${instructions}${READ_ONLY_NOTE}` : instructions,
         })
       }
       case 'ping':
       case 'logging/setLevel':
         return ok(id, {})
       case 'tools/list':
-        return ok(id, { tools: TOOLS })
+        return ok(id, { tools: toolsFor(isReadOnly()) })
       case 'tools/call': {
         const name = params?.name
         try {
-          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain)))
+          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly())))
         } catch (error) {
           console.error(`[synapse] tool ${name} failed: ${error?.message ?? error}`)
           return ok(id, errorResult(error?.message ?? String(error)))

@@ -1,0 +1,80 @@
+import { normalizeText, wordTokens } from './embed.js'
+
+/**
+ * A newer fact, worded differently, that may replace an older one.
+ *
+ * "Where does Luis live?" → "New York", then later "Where did Luis move to?"
+ * → "San Francisco". The questions share too few words to be merged as the
+ * same fact, so without this the old answer keeps answering. The signal is a
+ * change: the new fact says something moved, switched or is new, or its
+ * answer names the old answer ("moved from New York"), and it is about the
+ * same subject (a shared word) asked the same way (where, who, when, what)
+ * unless the new answer names the old one.
+ *
+ * Nothing is retired on this guess. The caller warns the agent and queues a
+ * proposal; recall stops treating the older fact as a sure answer meanwhile.
+ */
+
+// Whole words, also for Spanish letters (\b only knows ASCII).
+const words = (pattern) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${pattern})(?![\\p{L}\\p{N}])`, 'iu')
+// Words that say a fact changed. In a how-to, "change", "move" or "new"
+// name the task ("How do I change the address?"), so only past forms and
+// "no longer" count in an answer; "now" and "new" count only in a question.
+const CHANGED = 'moved|relocated|switched|changed|migrated|replaced|renamed|became|no longer|not any ?more|anymore|instead|used to|se mudó|se mudaron|mudó|mudado|cambió|cambiado|cambiaron|ya no|en vez de'
+const CHANGE_IN_ANSWER = words(CHANGED)
+const CHANGE_IN_QUESTION = words(`${CHANGED}|now|new|currently|these days|ahora|nuev[oa]s?|actualmente`)
+const MOVE = words('mov(?:e|ed|es|ing)|relocat\\p{L}*|mud(?:ó|o|ado|amos|aron|é)')
+// Word tokens that only say "it changed": not the subject of either fact.
+const CHANGE_TOKENS = ['w:mov', 'w:relocat', 'w:switch', 'w:chang', 'w:migrat', 'w:replac', 'w:new', 'w:now', 'w:longer', 'w:anymor', 'w:instead', 'w:mud', 'w:cambi', 'w:ahora', 'w:nuev']
+// Where someone lives or is based: what a move replaces.
+const PLACE_TOKENS = ['w:liv', 'w:home', 'w:base', 'w:locat', 'w:resid', 'w:cit', 'w:address', 'w:stay', 'w:viv', 'w:ciudad', 'w:casa']
+
+const startsWithAny = (token, prefixes) => prefixes.some((prefix) => token.startsWith(prefix))
+
+const KINDS = [
+  ['where', words('where|dónde|donde')],
+  ['who', words('who|whom|whose|quién|quien|quiénes')],
+  ['when', words('when|cuándo|cuando')],
+  ['how-many', words('how many|how much|cuánt[oa]s?')],
+  ['how', words('how|cómo')],
+  ['what', words('what|which|qué|cuál|cuáles')],
+]
+
+/** How a question asks: where, who, when, how many, how, or what (which). Null if it doesn't say. */
+export function questionKind(question) {
+  const text = String(question ?? '')
+  return KINDS.find(([, pattern]) => pattern.test(text))?.[0] ?? null
+}
+
+/**
+ * The stored fact `question`/`answer` most likely replaces, among `candidates`
+ * (facts of the same scope, each with question, answer and its word tokens),
+ * or null when there is none or two are equally likely.
+ */
+export function findSuperseded({ question, answer }, candidates) {
+  const changes = CHANGE_IN_QUESTION.test(question) || CHANGE_IN_ANSWER.test(answer)
+  const moves = MOVE.test(`${question} ${answer}`)
+  const asked = questionKind(question)
+  const subject = [...wordTokens(question)].filter((token) => !startsWithAny(token, CHANGE_TOKENS))
+  const newAnswer = normalizeText(answer)
+  const scored = []
+  for (const neuron of candidates) {
+    const oldAnswer = normalizeText(neuron.answer)
+    if (!oldAnswer || oldAnswer === newAnswer) continue
+    const oldWords = neuron.words ?? wordTokens(neuron.question)
+    const shared = subject.filter((token) => oldWords.has(token))
+    if (!shared.length) continue
+    // "Luis moved to San Francisco (from New York)": the new answer names the old one.
+    const namesOld = oldAnswer.length >= 3 && newAnswer.includes(oldAnswer)
+    if (!changes && !namesOld) continue
+    const kind = questionKind(neuron.question)
+    if (!namesOld && asked && kind && asked !== kind) continue
+    // A move replaces where someone lives, not where they work.
+    const place = [...oldWords].some((token) => startsWithAny(token, PLACE_TOKENS))
+    if (moves && !namesOld && !place) continue
+    scored.push({ neuron, score: shared.length + (namesOld ? 2 : 0) + (moves && place ? 1 : 0) })
+  }
+  scored.sort((a, b) => b.score - a.score)
+  if (!scored.length || (scored[1] && scored[1].score === scored[0].score)) return null
+  return scored[0].neuron
+}

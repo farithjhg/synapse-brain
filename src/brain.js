@@ -1,3 +1,4 @@
+import { bounded } from './bounds.js'
 import { Store, newId } from './db.js'
 import { findSecret } from './secrets.js'
 import {
@@ -34,7 +35,9 @@ import { DEFAULTS as CONFIG_DEFAULTS, loadConfig, resolveApiKey } from './config
 import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, writeConfigFile } from './settings-store.js'
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
 import { projectLabel, resolveProject } from './project.js'
-import { addRule, globalRulesFile, hasRule, removeRule, rulesFileFor } from './rules.js'
+import { dirname } from 'node:path'
+import { findSuperseded } from './supersede.js'
+import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
 const DAY_MS = 86_400_000
@@ -338,8 +341,15 @@ export class Brain {
     this.project = options.project ? resolveProject(options.project) : null
     // Where the project lives on this computer, so a fact that keeps helping
     // can be written into its CLAUDE.md or AGENTS.md as a standing rule.
-    if (this.project && options.projectRoot) {
+    // A temporary clone (an orchestrator's per-task workspace) is never
+    // recorded: a rule written there would be lost with it. Each other folder
+    // counts the runs seen there, so the one used most is the one written to.
+    this.temporaryRoots = options.temporaryRoots ?? temporaryRoots()
+    if (this.project && options.projectRoot && !isTemporaryFolder(options.projectRoot, this.temporaryRoots)) {
       try {
+        const roots = this._projectRoots(this.project)
+        roots[options.projectRoot] = (roots[options.projectRoot] ?? 0) + 1
+        this.store.metaSet(`project_roots:${this.project}`, JSON.stringify(roots))
         this.store.metaSet(`project_root:${this.project}`, options.projectRoot)
       } catch {
         // A read-only memory still works; it just can't offer promotions here.
@@ -347,6 +357,8 @@ export class Brain {
     }
     // A hosted memory (cloud mode) has no files of the user's to write to.
     this.rulesFiles = options.rulesFiles !== false
+    // Where the user's own instructions files are (tests point it elsewhere).
+    this.rulesHome = { env: options.rulesEnv ?? process.env, ...(options.rulesHome ? { home: options.rulesHome } : {}) }
   }
 
   /** The project of a call: the one it names ('global' for none), else this process's. */
@@ -777,8 +789,8 @@ export class Brain {
       // On a tie, the project's own fact comes first.
       .sort((a, b) => b.score - a.score || (b.neuron.scope ? 1 : 0) - (a.neuron.scope ? 1 : 0))
 
-    const threshold = Number(options.minScore != null ? options.minScore : this.config.retrieval.answerThreshold)
-    const topK = Math.max(1, Math.min(20, Number(options.topK ?? this.config.retrieval.topK)))
+    const threshold = bounded(options.minScore, this.config.retrieval.answerThreshold, 0, 1)
+    const topK = bounded(options.topK, this.config.retrieval.topK, 1, 20)
     const matches = ranked.slice(0, topK).map((entry) => this._matchView(entry))
     const best = ranked[0]
 
@@ -793,7 +805,7 @@ export class Brain {
       ? ranked.find((entry) => answerKey(entry.neuron) !== answerKey(best.neuron) && !(best.neuron.scope && !entry.neuron.scope))
       : null
     const margin = best ? best.score - (rival?.score ?? 0) : 0
-    const useMargin = Boolean(semantic) && options.minScore == null
+    const useMargin = Boolean(semantic) && !Number.isFinite(Number(options.minScore ?? NaN))
     const retrieval = this.config.retrieval
     let confident
     if (!best) confident = false
@@ -816,6 +828,10 @@ export class Brain {
       swap.asked = asWritten(query, swap.asked)
       if (swap.stored) swap.stored = asWritten(best.neuron.question, swap.stored)
     }
+    // A newer fact in other words may replace the best one ("Where did Luis
+    // move to?" after "Where does Luis live?"): not a sure answer until settled.
+    const replacement = confident ? this._pendingReplacement(best.neuron, snap) : null
+    if (replacement) confident = false
     const basis = {
       scoring: semantic ? 'embedding+keyword' : 'keyword',
       project: projectLabel(project),
@@ -823,6 +839,7 @@ export class Brain {
       margin: Number(margin.toFixed(3)),
       ...(rival ? { rivalId: rival.neuron.id } : {}),
       ...(swap ? { subjectSwap: swap } : {}),
+      ...(replacement ? { mayBeReplacedBy: replacement.newer.id } : {}),
     }
     if (best && confident) {
       const activated = ranked
@@ -863,10 +880,14 @@ export class Brain {
     }
 
     // Close match but no clear winner: say so, so the agent can pick from matches.
-    const uncertain = Boolean(swap) || (Boolean(best) && useMargin && best.score >= Number(retrieval.semanticFloor ?? 0.5))
+    const uncertain = Boolean(swap) || Boolean(replacement) || (Boolean(best) && useMargin && best.score >= Number(retrieval.semanticFloor ?? 0.5))
+    // The newer fact first, then the one it may replace.
+    const listed = replacement
+      ? [this._matchView({ neuron: replacement.newer, score: scores.get(replacement.newer.id) ?? 0 }), ...matches.filter((match) => match.id !== replacement.newer.id)]
+      : matches
     // "Check the matches" needs their answers; only for the close ones.
     const shownMatches = uncertain
-      ? matches.map((match, index) => (index < 3 ? { ...match, answer: preview(snap.byId.get(match.id)?.answer ?? '', 400) } : match))
+      ? listed.map((match, index) => (index < 3 ? { ...match, answer: preview(snap.byId.get(match.id)?.answer ?? '', 400) } : match))
       : matches
     // Facts from other projects never answer here, but a close one is worth
     // pointing at: the agent can check whether it also holds in this project.
@@ -884,14 +905,17 @@ export class Brain {
     const otherNote = otherProjects.length
       ? { otherProjects, otherProjectsNote: 'These facts belong to other projects, so they are not answers here. If one also holds in this project, teach it here with remember (or with scope "global" if it holds everywhere).' }
       : {}
-    const uncertainNote = swap
+    const uncertainNote = replacement
+      ? `A newer fact, "${preview(replacement.newer.question, 160)}" (${preview(replacement.newer.answer, 160)}), may replace "${preview(best.neuron.question, 160)}" (${preview(best.neuron.answer, 160)}). If it does, use the newer answer and settle it: remember the newer fact again with replaces: "${best.neuron.id}". If unsure, ask the user.`
+      : swap
       ? swap.stored
         ? `The closest fact is about "${swap.stored}", but the question mentions "${swap.asked}", which memory has never seen. Use that fact only if it really answers the question.`
         : `The question names "${swap.asked}", which memory has never seen, so no fact is returned as the answer. Use a match only if it really answers the question.`
       : 'Several stored facts match about equally well, so none is returned as the answer. Check matches and pick one, or ask the user.'
 
     // Unknown: let the configured LLM answer, then persist what it learned.
-    if (this.config.llm.enabled && this.apiKey) {
+    // A read-only caller (options.learn false) never gets an answer stored.
+    if (this.config.llm.enabled && this.apiKey && options.learn !== false) {
       const llm = await askLLM({
         question: query,
         apiKey: this.apiKey,
@@ -992,7 +1016,9 @@ export class Brain {
       ...otherNote,
       elapsedMs: latency,
       llmConfigured: Boolean(this.config.llm.enabled && this.apiKey),
-      hint: swap
+      hint: replacement
+        ? 'A newer fact may replace the closest one. Check both in matches (the newer first); use the newer one if it supersedes the older, and settle it with replaces.'
+        : swap
         ? `Memory has nothing stored about "${swap.asked}". If no match really answers the question, answer from your own knowledge or ask the user.`
         : uncertain
         ? 'Memory has several close facts and none clearly wins. Look at matches; if one fits, use it, otherwise ask the user.'
@@ -1113,9 +1139,35 @@ export class Brain {
    */
   _promotionTarget(neuron) {
     if (!this.rulesFiles || !neuron) return null
-    if (!neuron.scope) return globalRulesFile()
-    const root = this.store.metaGet(`project_root:${neuron.scope}`)
-    return root && existsSync(root) ? rulesFileFor(root) : null
+    if (!neuron.scope) return globalRulesFile(this.rulesHome)
+    const root = this._projectFolder(neuron.scope)
+    return root ? rulesFileFor(root) : null
+  }
+
+  /** Folders a project was seen in, with how many runs each: { path: count }. */
+  _projectRoots(project) {
+    let roots = {}
+    try {
+      const saved = JSON.parse(this.store.metaGet(`project_roots:${project}`) ?? '{}')
+      if (saved && typeof saved === 'object' && !Array.isArray(saved)) roots = saved
+    } catch {}
+    // Recorded by 0.3.0, before folders were counted.
+    const legacy = this.store.metaGet(`project_root:${project}`)
+    if (legacy && !(legacy in roots)) roots[legacy] = 1
+    return roots
+  }
+
+  /** The project's folder on this computer: the one seen most that still exists and isn't a temporary clone. */
+  _projectFolder(project) {
+    const usable = Object.entries(this._projectRoots(project))
+      .filter(([path]) => existsSync(path) && !isTemporaryFolder(path, this.temporaryRoots))
+      .sort((a, b) => b[1] - a[1])
+    return usable[0]?.[0] ?? null
+  }
+
+  /** Whether a rules file can still be written: its folder exists and isn't a temporary clone. */
+  _usableRulesFile(file) {
+    return Boolean(file) && existsSync(dirname(file)) && !isTemporaryFolder(file, this.temporaryRoots)
   }
 
   /** Write a fact into an instructions file as a standing rule. */
@@ -1125,9 +1177,69 @@ export class Brain {
     const target = file ?? this._promotionTarget(neuron)
     if (!target) throw new Error('no instructions file is known for this fact\'s project; run Synapse from that project once')
     const { line } = addRule(target, neuron)
+    // A global rule also goes to Codex's and Kiro's own files, when they are installed.
+    const also = []
+    if (!neuron.scope && target === globalRulesFile(this.rulesHome)) {
+      for (const mirror of globalRuleMirrors(this.rulesHome)) {
+        try {
+          addRule(mirror.file, neuron, { frontMatter: mirror.frontMatter })
+          also.push(mirror.file)
+        } catch (error) {
+          console.error(`[synapse] could not write the rule to ${mirror.file}: ${error.message}`)
+        }
+      }
+    }
     this.store.addPromotion(neuron.id, target)
     this.emit({ type: 'promote', id: neuron.id, file: target })
-    return { promoted: neuron.id, file: target, line }
+    return { promoted: neuron.id, file: target, ...(also.length ? { also } : {}), line }
+  }
+
+  /** Take a fact's line out of the other apps' global files too. */
+  _dropMirrors(id) {
+    if (!this.rulesFiles) return
+    for (const mirror of globalRuleMirrors(this.rulesHome)) {
+      try {
+        removeRule(mirror.file, id)
+      } catch {
+        // A file that can't be changed keeps its line; the person can delete it.
+      }
+    }
+  }
+
+  /**
+   * The fact that replaces another answers its question too: "Where does Luis
+   * live?" keeps answering after "Where did Luis move to?" replaced it.
+   */
+  _inheritQuestions(newerId, olderId, now = Date.now()) {
+    const newer = this.store.getNeuron(newerId)
+    const older = this.store.getNeuron(olderId)
+    if (!newer || !older) return
+    const seen = new Set([normalizeText(newer.question)])
+    const aliases = []
+    for (const alias of [...(newer.aliases ?? []), older.question, ...(older.aliases ?? [])]) {
+      const key = normalizeText(alias)
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      aliases.push(alias)
+    }
+    if (aliases.length === (newer.aliases ?? []).length) return
+    const updated = this.store.updateNeuron(newer.id, { aliases: aliases.slice(-8), updatedAt: now })
+    indexNeuron(this.store, updated, now)
+    this.invalidate({ neurons: [updated.id] })
+  }
+
+  /** A fact that may have been replaced left recall: its pending conflict is settled (applied if the newer fact replaced it). */
+  _settleConflict(id, replacedBy = null, now = Date.now()) {
+    const conflict = this.store.pendingProposalFor('conflict', id)
+    if (conflict) this.store.decideProposal(conflict.id, replacedBy && replacedBy === conflict.payload?.newerId ? 'applied' : 'discarded', now)
+  }
+
+  /** The newer fact that may replace `neuron`, while nobody has settled it; else null. */
+  _pendingReplacement(neuron, snap) {
+    if (!neuron || policy(this.config, 'contradictions') === 'discard') return null
+    const conflict = this.store.pendingProposalFor('conflict', neuron.id)
+    const newer = conflict ? snap.byId.get(conflict.payload?.newerId) : null
+    return newer ? { newer, proposalId: conflict.id } : null
   }
 
   /** Take a fact's standing rule out of its file, if it has one. */
@@ -1139,6 +1251,7 @@ export class Brain {
     } catch {
       // The file may be gone or read-only; the promotion is dropped anyway.
     }
+    this._dropMirrors(id)
     this.store.deletePromotion(id)
   }
 
@@ -1148,6 +1261,8 @@ export class Brain {
     for (const [id, promotion] of this.store.promotions()) {
       // A file that is not there (a drive not mounted) proves nothing.
       if (!existsSync(promotion.file) || hasRule(promotion.file, id)) continue
+      // Deleted from CLAUDE.md by hand: the copies in Codex and Kiro go too.
+      this._dropMirrors(id)
       this.store.deletePromotion(id)
       demoted += 1
     }
@@ -1219,6 +1334,7 @@ export class Brain {
     }
     const result = this._remember(input)
     if (replaces && replaces.id !== result.id && this.store.getNeuron(replaces.id)) {
+      this._inheritQuestions(result.id, replaces.id)
       const entry = this._retire(replaces.id, { reason: 'replaced', replacedBy: result.id })
       this.invalidate()
       result.replaced = { id: replaces.id, question: replaces.question, historyId: entry.id }
@@ -1260,6 +1376,7 @@ export class Brain {
       retiredAt: now,
     })
     this._dropRule(id)
+    this._settleConflict(id, replacedBy, now)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
     this.invalidate()
@@ -1749,6 +1866,24 @@ export class Brain {
         }, now)
       }
     }
+    // A newer fact in other words ("Where did Luis move to?") may replace an
+    // older one ("Where does Luis live?"). Nothing is retired on a guess: the
+    // agent is told, a proposal is queued, and recall stops serving the older
+    // fact as a sure answer until someone settles it.
+    let mayReplace = null
+    if (!distinctFact && !input.replaces && source !== 'llm' && policy(this.config, 'contradictions') !== 'discard') {
+      const older = findSuperseded({ question, answer }, snap.neurons.filter((entry) => (entry.scope ?? '') === scope))
+      if (older) {
+        const conflict = propose(this.store, {
+          kind: 'conflict',
+          neuronId: older.id,
+          subject: older.question,
+          reason: `A newer fact may replace this one: "${preview(question, 160)}" says "${preview(answer, 160)}", this one says "${preview(older.answer, 160)}". Apply to move this one to history, replaced by the newer (which then also answers this question); discard to keep both.`,
+          payload: { olderId: older.id, newerId: neuron.id, olderAnswer: preview(older.answer, 240), newerQuestion: preview(question, 200), newerAnswer: preview(answer, 240) },
+        }, now)
+        mayReplace = { id: older.id, question: older.question, answer: preview(older.answer, 240), proposalId: conflict.id }
+      }
+    }
     if (input.links?.length) {
       for (const existing of input.links.slice(0, 3)) {
         const synapse = this._link(neuron.id, existing.id, 'associates', 0.2 + 0.4 * clamp(bestScore), now)
@@ -1764,6 +1899,12 @@ export class Brain {
       created: true,
       updated: false,
       ...(scopeNote ? { note: scopeNote } : {}),
+      ...(mayReplace
+        ? {
+            mayReplace,
+            note: `This may replace "${preview(mayReplace.question, 160)}" (${mayReplace.answer}). If it does, call remember again with replaces: "${mayReplace.id}"; until then recall treats the older fact as uncertain. If both hold, leave them.`,
+          }
+        : {}),
       ...(distinctFact
         ? {
             similarTo: best.id,
@@ -1865,7 +2006,7 @@ export class Brain {
 
   searchKeywords(queryInput, options = {}) {
     const query = clean(queryInput, 4000)
-    const limited = Math.max(1, Math.min(50, Number(options.limit ?? 10)))
+    const limited = bounded(options.limit, 10, 1, 50)
     if (!query) return { query: '', matches: [] }
     const now = Date.now()
     const words = wordTokens(query)
@@ -1962,7 +2103,7 @@ export class Brain {
   }
 
   graph(options = {}) {
-    const limit = Math.max(1, Math.min(2000, Number(options.limit ?? 400)))
+    const limit = bounded(options.limit, 400, 1, 2000)
     const snap = this._snapshot()
     const neurons = [...snap.neurons]
       .sort((a, b) => b.strength + b.hits * 0.02 - (a.strength + a.hits * 0.02))
@@ -2109,6 +2250,7 @@ export class Brain {
     const synapses = this.store.synapsesOf(id).length
     // Forgetting means gone: its earlier answers go too, and its standing rule.
     this._dropRule(id)
+    this._settleConflict(id)
     this.store.deleteHistoryOf(id)
     this.store.deleteNeuron(id)
     this.store.deleteOrphanEntities()
@@ -2140,7 +2282,8 @@ export class Brain {
           neuron.hits === 0 &&
           ageDays > config.pruneAfterDays
         if (isStale) {
-          this.store.deleteNeuron(neuron.id)
+          // Kept as history, reason "pruned": it can be found and restored.
+          this._retire(neuron.id, { reason: 'pruned' }, now)
           prunedNeurons += 1
           continue
         }

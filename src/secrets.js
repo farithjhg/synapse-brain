@@ -14,7 +14,11 @@ const PATTERNS = [
   ['a Synapse memory link', /\bsyn_[A-Za-z0-9_-]{43}\b/],
   ['a private key', /-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----/],
   ['a JSON web token', /\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/],
-  ['a password', /\b(?:password|passwd|passcode|pwd|contraseña|clave)\b\s*(?:is|was|=|:)\s*["'`]?[^\s"'`]{4,}/i],
+  ['an Azure storage key', /\bAccountKey=[A-Za-z0-9+/]{40,}={0,2}/],
+  ['an Azure shared access signature', /[?&]sig=[A-Za-z0-9%+/]{30,}/],
+  // A named key or secret followed by a long opaque value (Azure, Twilio and
+  // other keys without a prefix of their own).
+  ['an API key', /(?<![A-Za-z0-9])(?:[A-Za-z0-9]+_)*(?:api[_ -]?key|secret[_ -]?key|client[_ -]?secret|access[_ -]?key|subscription[_ -]?key|auth[_ -]?token|secret|token)(?![A-Za-z0-9])["']?\s*(?:is|=|:)\s*["'`]?[A-Za-z0-9+/_-]{24,}/i],
   ['a connection string with a password', /\b[a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:[^\s@/]{3,}@/i],
 ]
 
@@ -33,9 +37,16 @@ function luhn(digits) {
   return sum % 10 === 0
 }
 
+// "password: X" or "la clave es X". In Spanish "clave" also means "key" as
+// in "the key point" ("La clave: probar en staging"), so the value must look
+// like a password: a digit or a symbol, or mixed case past the first letter.
+const PASSWORD = /\b(?:password|passwd|passcode|pwd|contraseña|clave)\b\s*(?:is|was|es|era|=|:)\s*["'`]?([^\s"'`]{4,})/giu
+const looksLikePassword = (word) => /\d/.test(word) || /[^\p{L}\p{N}.,;:!?)]/u.test(word) || /\p{Ll}\p{Lu}/u.test(word)
+
 export function findSecret(text) {
   const value = String(text ?? '')
   for (const [kind, pattern] of PATTERNS) if (pattern.test(value)) return kind
+  for (const match of value.matchAll(PASSWORD)) if (looksLikePassword(match[1])) return 'a password'
   for (const match of value.matchAll(/\b(?:\d[ -]?){13,19}\b/g)) {
     const digits = match[0].replace(/\D/g, '')
     // Card-shaped only (15-16 digits, card prefixes), so order and phone numbers pass.

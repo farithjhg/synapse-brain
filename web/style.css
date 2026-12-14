@@ -358,6 +358,21 @@ body {
 
 /* ------------------------------------------------------------------ layout */
 
+.mode-banner {
+  margin: 0 18px 12px;
+  padding: 8px 12px;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  border-radius: 8px;
+  background: rgba(251, 191, 36, 0.08);
+  color: var(--amber);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.mode-banner[hidden] {
+  display: none;
+}
+
 .layout {
   flex: 1;
   min-height: 0;

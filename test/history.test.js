@@ -203,3 +203,23 @@ test('the MCP tools expose replaces, history search and the new feedback', async
   assert.ok(found.history.some((hit) => hit.factId === old.id))
   brain.close()
 })
+
+test('dream prunes a weak, never-recalled fact into history, and restore brings it back', () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    const fact = brain.remember({ question: 'Which font did the old wiki use?', answer: 'Verdana.' })
+    const old = Date.now() - 60 * 86_400_000
+    brain.store.updateNeuron(fact.id, { strength: 0.01, updatedAt: old })
+    brain.invalidate()
+    const report = brain.dream()
+    assert.equal(report.prunedNeurons, 1)
+    assert.equal(brain.store.getNeuron(fact.id), null)
+    const [entry] = brain.store.historyOf(fact.id, 5)
+    assert.equal(entry.reason, 'pruned')
+    assert.equal(entry.answer, 'Verdana.')
+    brain.restore(entry.id)
+    assert.equal(brain.store.getNeuron(fact.id).answer, 'Verdana.')
+  } finally {
+    brain.close()
+  }
+})

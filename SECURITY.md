@@ -16,11 +16,11 @@ Include what you found, how to reproduce it, and what an attacker could do. You'
 
 ## Design notes
 
-- **Local mode** listens on `127.0.0.1` only and rejects cross-site requests.
+- **Local mode** listens on `127.0.0.1` only and rejects cross-site requests. It has no login yet, so other accounts on a shared computer can reach the memory map; the memory files themselves are readable by their owner only (since 0.3.1).
 - **Online mode:**
   - Memory links are 256-bit random tokens, stored only as SHA-256 hashes.
   - Every memory is a separate SQLite file.
   - Server settings can't be changed from a memory.
-- **Secret guard:** `remember` refuses API keys, tokens, private keys, passwords and card numbers. It's a safety net, not a guarantee.
+- **Secret guard:** `remember` refuses API keys (including Azure keys and named keys like `..._API_KEY=`), tokens, private keys, passwords and card numbers. It's a safety net, not a guarantee: a password of plain lowercase words after `password:` is not caught, so a Spanish sentence like "La clave: probar en staging" isn't refused.
 
 Supported versions: the latest release.

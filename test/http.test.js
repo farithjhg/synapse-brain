@@ -157,3 +157,15 @@ test('the API refuses other websites, rebinding hosts and form posts', async () 
     brain.close()
   }
 })
+
+test('a malformed escape in the path is a bad request, not a server error', async () => {
+  const { brain, config } = testBrain(tempDir())
+  const http = await startHttpServer({ brain, config })
+  try {
+    const bad = await rawRequest(http.port, { path: '/api/neurons/%zz' })
+    assert.equal(bad.status, 400)
+  } finally {
+    await new Promise((resolve) => http.server.close(resolve))
+    brain.close()
+  }
+})

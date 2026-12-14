@@ -1,8 +1,24 @@
 # Changelog
 
-## Unreleased
+## 0.3.1
 
 - **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.
+- **`init --dry-run` says "would replace"** when it would update an entry an earlier init wrote (a bare `npx` becoming the full path, say), instead of "would add". Found testing Codex on a Mac.
+- **Rules never land in a temporary clone.** A project fact offered as a rule was written into the folder Synapse last ran in. When that was an orchestrator's per-task clone (Symphony and others work in fresh clones under the system temp folder and delete them), the rule was lost or slipped into that task's pull request. Synapse now never records a folder under the system temp folder (on macOS also `/var/folders`), counts the runs seen in each other folder and writes to the one seen most that still exists. With none, the review shows the line to add by hand. An offer made by 0.3.0 that names a clone is written to the project's own folder when applied.
+- **A newer fact in other words no longer leaves the old answer in charge.** "Where does Luis live?" (New York), then "Where did Luis move to?" (San Francisco): the questions differ, so both were kept and recall kept answering "New York". Now `remember` notices a newer fact that says something changed (moved, switched, no longer, now, new; or its answer names the old one) about the same subject, asked the same way, and says it may replace the older one (`mayReplace`). Until someone settles it, recall answers neither with confidence: it shows both, newest first. Review gets a proposal: apply moves the older fact to history, discard keeps both. A fact that replaces another, here or with `replaces`, also answers the old question. How-to facts that only name a change ("How do I change the address?") are left alone. The test from Google's article on agent memory (New York, then San Francisco).
+- **Read-only mode.** `SYNAPSE_READ_ONLY=1` (or `mcp.readOnly` in `config.json`) lets an agent recall, search, traverse, check stats and list the review queue, and nothing else: the tools that store or change memory are hidden and refused, and the LLM fallback stores nothing. For agents that read outside content (email, web pages, webhooks), as Anthropic's guide on always-on agents recommends. The dashboard still edits everything.
+- **Global rules reach Codex and Kiro.** A global fact promoted to a standing rule was written only to `~/.claude/CLAUDE.md`. It now also goes to Codex's global `~/.codex/AGENTS.md` (its `AGENTS.override.md` when Codex reads that) and to `~/.kiro/steering/synapse-rules.md`, always included, when those apps are installed. Deleting the line from CLAUDE.md, forgetting the fact or marking it wrong takes the copies out too.
+- **`init` adds the reminder hook to Codex.** Codex reads user hooks from `~/.codex/hooks.json` (the same shape as Claude Code's) and adds a hook's output to the model's context, so `init` now adds the same short reminder there, naming the tools plainly. Codex asks you to trust a new hook once with `/hooks`; `init` says so. `--no-hook` skips it.
+- **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
+- **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
+- **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
+- **Questions and ideas have a home:** [GitHub Discussions](https://github.com/farithjhg/synapse-brain/discussions), linked from the README and the new-issue page.
+- **Hardening from an outside code review.**
+  - The memory database (and its `-wal` and `-shm` files), `config.json` and the online mode's accounts database are created readable by their owner only. On macOS and Linux they used to be readable by every account on the computer. Existing files are tightened when opened.
+  - A malformed `%` escape in a path answers 400 (local API) or "unknown memory" (online), not a server error.
+  - A number from a query string or a tool argument that isn't a number (`limit=abc`, `topK=NaN`) falls back to the default instead of reaching SQL. Limits were already capped.
+  - The secret guard no longer refuses Spanish sentences like "La clave: probar en staging": after "password", "contraseña" or "clave", the value must look like a password (a digit, a symbol, or mixed case). It now also catches Azure storage keys and SAS signatures, and long values after a named key (`AZURE_OPENAI_API_KEY=…`, `subscription key: …`).
+  - A useless constant-time comparison of a hash with itself is gone from the online mode.
 
 ## 0.3.0
 
@@ -42,6 +58,9 @@ Nothing to migrate. Rerun `npx synapse-brain@latest init` to get the new hook wo
 ## 0.2.4
 
 - **`init` adds a Claude Code hook that reminds Claude to use memory with every prompt.** The CLAUDE.md note is read once, at the start of a session, and fresh sessions still skipped memory in about 1 task in 10; in a long session it fades further. `init` now adds a `UserPromptSubmit` hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) whose output, a one-line reminder to recall the user's preferences and the project's conventions before starting and to remember durable facts, Claude sees with each message. It is a single-quoted `echo`, so no process starts on every prompt. Your other settings and hooks are kept, the old file is copied to `settings.json.bak`, an invalid file is left alone, and rerunning `init` refreshes the hook instead of adding a second one. `--no-hook` skips it.
+- **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
+- **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
+- **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
 - `init` honours `CLAUDE_CONFIG_DIR` for the CLAUDE.md note too.
 
 ## 0.2.3

@@ -102,6 +102,8 @@ export function knownClients({ home = homedir(), platform = process.platform, en
       dir: codexDir,
       file: join(codexDir, 'config.toml'),
       note: { label: 'Codex AGENTS.md', file: join(codexDir, 'AGENTS.md'), tools: 'plain' },
+      // Codex reads user hooks from hooks.json; it asks the user to trust a new one with /hooks.
+      hook: { label: 'Codex hook', file: join(codexDir, 'hooks.json'), tools: 'plain', trust: 'trust it once with /hooks in Codex' },
     },
     {
       id: 'kiro',
@@ -163,7 +165,7 @@ function setupJson(client, name, base, { dryRun, force }) {
   if (existing && !force && !isSynapseEntry(existing)) {
     return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
   }
-  if (dryRun) return { status: 'would-add', detail: client.file }
+  if (dryRun) return { status: existing ? 'would-replace' : 'would-add', detail: client.file }
   file.mcpServers = { ...servers, [name]: server }
   mkdirSync(dirname(client.file), { recursive: true })
   if (existsSync(client.file)) copyFileSync(client.file, `${client.file}.bak`)
@@ -223,7 +225,7 @@ function setupToml(client, name, server, { dryRun, force }) {
     next = [...lines.slice(0, start), ...table, ...lines.slice(end)].join('\n')
     replaced = true
   }
-  if (dryRun) return { status: 'would-add', detail: client.file }
+  if (dryRun) return { status: replaced ? 'would-replace' : 'would-add', detail: client.file }
   writeKeepingBackup(client.file, next)
   return { status: replaced ? 'replaced' : 'added', detail: client.file }
 }
@@ -248,7 +250,7 @@ function setupClaudeCode(client, name, server, { dryRun, force, run }) {
   const shown = `claude ${add.map((part) => (/\s/.test(part) ? JSON.stringify(part) : part)).join(' ')}`
   const existing = client.stateFile ? claudeEntry(client.stateFile, name) : null
   if (existing && sameServer(existing, server)) return { status: 'unchanged', detail: 'user scope (all projects)' }
-  if (dryRun) return { status: 'would-add', detail: shown }
+  if (dryRun) return { status: existing ? 'would-replace' : 'would-add', detail: shown }
   try {
     run(client.bin, add)
     return { status: 'added', detail: 'user scope (all projects)' }
@@ -318,7 +320,7 @@ export function setupNote({ file, name = 'synapse', tools = 'claude-code', front
   } else {
     next = `${text}${text && !text.endsWith('\n') ? '\n' : ''}${text ? '\n' : ''}${note}\n`
   }
-  if (dryRun) return { status: 'would-add', detail: file }
+  if (dryRun) return { status: start !== -1 ? 'would-replace' : 'would-add', detail: file }
   writeKeepingBackup(file, next)
   return { status: start !== -1 ? 'replaced' : 'added', detail: file }
 }
@@ -333,8 +335,10 @@ export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', '
  * CLAUDE.md note is read once, at the start of a session, and can be lost in
  * a long one; this reminder arrives with each message.
  */
-export function hookReminder(name = 'synapse') {
-  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call mcp__${name}__recall or mcp__${name}__search for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call mcp__${name}__remember.`
+export function hookReminder(name = 'synapse', { tools = 'claude-code' } = {}) {
+  const lookup = tools === 'claude-code' ? `mcp__${name}__recall or mcp__${name}__search` : `recall (or search) from the ${name} MCP server`
+  const store = tools === 'claude-code' ? `mcp__${name}__remember` : 'its remember tool'
+  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call ${store}.`
 }
 
 /**
@@ -342,8 +346,8 @@ export function hookReminder(name = 'synapse') {
  * Windows without Git Bash; a single-quoted echo prints the text unchanged
  * in all of them, and starts no Node process on every prompt.
  */
-export function hookCommand(name = 'synapse') {
-  const text = hookReminder(name)
+export function hookCommand(name = 'synapse', options = {}) {
+  const text = hookReminder(name, options)
   if (/['"`$\\%!]/.test(text)) throw new Error(`hook text cannot be quoted safely: ${text}`)
   return `echo '${text}'`
 }
@@ -351,11 +355,13 @@ export function hookCommand(name = 'synapse') {
 const isSynapseHook = (hook) => typeof hook?.command === 'string' && hook.command.startsWith("echo 'Synapse memory:")
 
 /**
- * Add or refresh a UserPromptSubmit hook in Claude Code's user settings.json
- * that reminds Claude to use Synapse with every prompt. Other settings and
+ * Add or refresh a UserPromptSubmit hook that reminds the agent to use Synapse
+ * with every prompt: in Claude Code's user settings.json, or in Codex's
+ * hooks.json, which has the same shape ({ hooks: { UserPromptSubmit: [...] } })
+ * and also adds a command's output to the model's context. Other settings and
  * hooks are kept; a file that is not valid JSON is left alone.
  */
-export function setupClaudeHook({ file, name = 'synapse', dryRun = false }) {
+export function setupClaudeHook({ file, name = 'synapse', dryRun = false, tools = 'claude-code' }) {
   let settings = {}
   if (existsSync(file)) {
     const text = readFileSync(file, 'utf8')
@@ -366,12 +372,12 @@ export function setupClaudeHook({ file, name = 'synapse', dryRun = false }) {
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { status: 'error', detail: `${file} is not a JSON object, left unchanged` }
   }
-  const command = hookCommand(name)
+  const command = hookCommand(name, { tools })
   const hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {}
   const groups = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : []
   const ours = groups.flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])).filter(isSynapseHook)
   if (ours.length === 1 && ours[0].command === command) return { status: 'unchanged', detail: file }
-  if (dryRun) return { status: 'would-add', detail: file }
+  if (dryRun) return { status: ours.length ? 'would-replace' : 'would-add', detail: file }
   // Drop any older Synapse hook (an earlier wording), keep everyone else's.
   const kept = groups
     .map((group) => (Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((hook) => !isSynapseHook(hook)) } : group))
@@ -428,7 +434,7 @@ export function runInit(options = {}) {
     results.push({ id: client.id, name: client.name, ...result })
     // Agents rarely reach for memory on their own; a note in their user
     // instructions fixes that. Only where Synapse is actually set up.
-    const ready = ['added', 'replaced', 'unchanged', 'would-add'].includes(result.status)
+    const ready = ['added', 'replaced', 'unchanged', 'would-add', 'would-replace'].includes(result.status)
     if (claudeMd && detected && ready) {
       if (client.id === 'claude-code') {
         results.push({ id: 'claude-md', name: 'CLAUDE.md', ...setupClaudeMd({ file: client.claudeMd, name, dryRun }) })
@@ -440,6 +446,10 @@ export function runInit(options = {}) {
     // Claude Code with every prompt.
     if (client.id === 'claude-code' && hook && detected && ready) {
       results.push({ id: 'claude-hook', name: 'Claude Code hook', ...setupClaudeHook({ file: client.settings, name, dryRun }) })
+    } else if (client.hook && hook && detected && ready) {
+      const outcome = setupClaudeHook({ file: client.hook.file, name, dryRun, tools: client.hook.tools })
+      const fresh = ['added', 'replaced', 'would-add', 'would-replace'].includes(outcome.status)
+      results.push({ id: `${client.id}-hook`, name: client.hook.label, ...outcome, ...(fresh && client.hook.trust ? { detail: `${outcome.detail} (${client.hook.trust})` } : {}) })
     }
   }
   if (dashboardAtLogin) {
@@ -466,6 +476,7 @@ const LABEL = {
   replaced: 'replaced',
   unchanged: 'already set up',
   'would-add': 'would add',
+  'would-replace': 'would replace',
   skipped: 'skipped',
   error: 'error',
   'not-found': 'not found',
@@ -475,7 +486,7 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   const lines = [dryRun ? 'Synapse init (dry run, nothing written)' : 'Synapse init', '']
   lines.push(`  server: ${server.command} ${server.args.join(' ')}`, '')
   for (const result of results) {
-    const mark = { added: '✓', replaced: '✓', unchanged: '✓', 'would-add': '•', skipped: '!', error: '✗', 'not-found': '–' }[result.status]
+    const mark = { added: '✓', replaced: '✓', unchanged: '✓', 'would-add': '•', 'would-replace': '•', skipped: '!', error: '✗', 'not-found': '–' }[result.status]
     lines.push(`  ${mark} ${result.name.padEnd(17)} ${LABEL[result.status]}${result.detail ? `  ${result.detail}` : ''}`)
   }
   const changed = results.some((result) => ['added', 'replaced'].includes(result.status))
