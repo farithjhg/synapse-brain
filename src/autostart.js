@@ -109,7 +109,7 @@ export function setupAutostart({ server, home, platform, env, logDir, uid, dryRu
   if (!plan) return { status: 'error', detail: `starting the dashboard at login is not supported on ${platform}` }
   const current = existsSync(plan.file) ? readFileSync(plan.file, 'utf8') : null
   if (current === plan.content) return { status: 'unchanged', detail: plan.file }
-  if (dryRun) return { status: 'would-add', detail: plan.file }
+  if (dryRun) return { status: current === null ? 'would-add' : 'would-replace', detail: plan.file }
   mkdirSync(dirname(plan.file), { recursive: true })
   if (logDir) mkdirSync(logDir, { recursive: true })
   const temp = `${plan.file}.${process.pid}.tmp`

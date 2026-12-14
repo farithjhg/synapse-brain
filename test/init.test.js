@@ -244,7 +244,12 @@ test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config
   const again = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
   assert.equal(again.results[0].status, 'unchanged')
 
-  // An entry an earlier init wrote is updated in place, without --force.
+  // An entry an earlier init wrote is updated in place, without --force,
+  // and a dry run says it would be replaced, not added.
+  const preview = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'], dryRun: true })
+  assert.equal(preview.results[0].status, 'would-replace')
+  assert.match(formatInit(preview, { dryRun: true }), /Codex\s+would replace/)
+  assert.equal(readFileSync(configFile, 'utf8'), text)
   const updated = runInit({ home, platform: 'linux', env: {}, run: noClaude, server, only: ['codex'] })
   assert.equal(updated.results[0].status, 'replaced')
   writeFileSync(configFile, text)

@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.
+- **`init --dry-run` says "would replace"** when it would update an entry an earlier init wrote (a bare `npx` becoming the full path, say), instead of "would add". Found testing Codex on a Mac.
 
 ## 0.3.0
 
