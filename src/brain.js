@@ -36,7 +36,7 @@ import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js
 import { projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
 import { findSuperseded } from './supersede.js'
-import { addRule, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
+import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
 const DAY_MS = 86_400_000
@@ -356,6 +356,8 @@ export class Brain {
     }
     // A hosted memory (cloud mode) has no files of the user's to write to.
     this.rulesFiles = options.rulesFiles !== false
+    // Where the user's own instructions files are (tests point it elsewhere).
+    this.rulesHome = { env: options.rulesEnv ?? process.env, ...(options.rulesHome ? { home: options.rulesHome } : {}) }
   }
 
   /** The project of a call: the one it names ('global' for none), else this process's. */
@@ -1136,7 +1138,7 @@ export class Brain {
    */
   _promotionTarget(neuron) {
     if (!this.rulesFiles || !neuron) return null
-    if (!neuron.scope) return globalRulesFile()
+    if (!neuron.scope) return globalRulesFile(this.rulesHome)
     const root = this._projectFolder(neuron.scope)
     return root ? rulesFileFor(root) : null
   }
@@ -1174,9 +1176,33 @@ export class Brain {
     const target = file ?? this._promotionTarget(neuron)
     if (!target) throw new Error('no instructions file is known for this fact\'s project; run Synapse from that project once')
     const { line } = addRule(target, neuron)
+    // A global rule also goes to Codex's and Kiro's own files, when they are installed.
+    const also = []
+    if (!neuron.scope && target === globalRulesFile(this.rulesHome)) {
+      for (const mirror of globalRuleMirrors(this.rulesHome)) {
+        try {
+          addRule(mirror.file, neuron, { frontMatter: mirror.frontMatter })
+          also.push(mirror.file)
+        } catch (error) {
+          console.error(`[synapse] could not write the rule to ${mirror.file}: ${error.message}`)
+        }
+      }
+    }
     this.store.addPromotion(neuron.id, target)
     this.emit({ type: 'promote', id: neuron.id, file: target })
-    return { promoted: neuron.id, file: target, line }
+    return { promoted: neuron.id, file: target, ...(also.length ? { also } : {}), line }
+  }
+
+  /** Take a fact's line out of the other apps' global files too. */
+  _dropMirrors(id) {
+    if (!this.rulesFiles) return
+    for (const mirror of globalRuleMirrors(this.rulesHome)) {
+      try {
+        removeRule(mirror.file, id)
+      } catch {
+        // A file that can't be changed keeps its line; the person can delete it.
+      }
+    }
   }
 
   /**
@@ -1224,6 +1250,7 @@ export class Brain {
     } catch {
       // The file may be gone or read-only; the promotion is dropped anyway.
     }
+    this._dropMirrors(id)
     this.store.deletePromotion(id)
   }
 
@@ -1233,6 +1260,8 @@ export class Brain {
     for (const [id, promotion] of this.store.promotions()) {
       // A file that is not there (a drive not mounted) proves nothing.
       if (!existsSync(promotion.file) || hasRule(promotion.file, id)) continue
+      // Deleted from CLAUDE.md by hand: the copies in Codex and Kiro go too.
+      this._dropMirrors(id)
       this.store.deletePromotion(id)
       demoted += 1
     }

@@ -234,7 +234,13 @@ test('init: Codex gets a [mcp_servers.synapse] table, keeping the rest of config
   const winServer = { command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\synapse\\src\\cli.js', 'mcp'] }
 
   const outcome = runInit({ home, platform: 'linux', env: {}, run: noClaude, server: winServer, only: ['codex'] })
-  assert.deepEqual(outcome.results.map((result) => [result.id, result.status]), [['codex', 'added'], ['codex-note', 'added']])
+  assert.deepEqual(outcome.results.map((result) => [result.id, result.status]), [['codex', 'added'], ['codex-note', 'added'], ['codex-hook', 'added']])
+  // Codex's hooks.json has Claude Code's shape; the reminder names tools plainly, and init says to trust it.
+  const hooks = JSON.parse(readFileSync(join(codex, 'hooks.json'), 'utf8'))
+  assert.equal(hooks.hooks.UserPromptSubmit[0].hooks[0].command, hookCommand('synapse', { tools: 'plain' }))
+  assert.match(hooks.hooks.UserPromptSubmit[0].hooks[0].command, /recall \(or search\) from the synapse MCP server/)
+  assert.doesNotMatch(hooks.hooks.UserPromptSubmit[0].hooks[0].command, /mcp__/)
+  assert.match(outcome.results[2].detail, /\/hooks in Codex/)
   const text = readFileSync(configFile, 'utf8')
   assert.ok(text.startsWith(original), 'the rest of the file is kept as it was')
   assert.match(text, /\n\[mcp_servers\.synapse\]\ncommand = "C:\\\\Program Files\\\\nodejs\\\\node\.exe"\nargs = \["C:\\\\synapse\\\\src\\\\cli\.js", "mcp"\]\n$/)

@@ -249,7 +249,7 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 
 **Tests.** A project seen only in a temp folder gets no rule written; a proposal shows the line instead.
 
-### 9c. Codex and Kiro get the same setup as Claude Code
+### 9c. Codex and Kiro get the same setup as Claude Code (hook and global rules done in 0.3.1; the end-to-end Codex test is pending)
 
 - **Hook.** Codex has `UserPromptSubmit` hooks (`~/.codex/hooks.json` or `[hooks]` in `config.toml`), and their output reaches the model as context, as in Claude Code. `init` adds the same reminder there. Codex asks the user to trust new hooks with `/hooks`; `init` says so.
 - **Global rules.** Item 6 writes global rules only to `~/.claude/CLAUDE.md`. Write them also to `~/.codex/AGENTS.md` and to a Synapse file in `~/.kiro/steering/` when those apps are set up, so the rule reaches every app.

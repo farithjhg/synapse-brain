@@ -36,7 +36,7 @@ Usage:
       --all                     include apps that were not detected
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
-      --no-hook                 don't add the Claude Code hook that reminds Claude to use memory with every prompt
+      --no-hook                 don't add the hook (Claude Code, Codex) that reminds the agent to use memory with every prompt
       --dashboard-at-login      also start the memory map (synapse serve) every time you log in
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)

@@ -205,3 +205,52 @@ test('temporary folders: the system temp folder and macOS per-user temp folders'
   assert.ok(!isTemporaryFolder('/Users/ana/code/app', roots))
   assert.ok(!isTemporaryFolder('/tmpfiles/app', roots), 'a folder that only starts with the same letters is not inside')
 })
+
+test('a global rule also reaches Codex and Kiro, and leaves them with the fact', () => {
+  const dir = tempDir()
+  const home = join(dir, 'home')
+  for (const folder of ['.claude', '.codex', '.kiro']) mkdirSync(join(home, folder), { recursive: true })
+  writeFileSync(join(home, '.codex', 'AGENTS.md'), '# My Codex notes\n')
+  const brain = new Brain({ config: testConfig(dir), rulesHome: home, rulesEnv: {} })
+  try {
+    const fact = helpedFact(brain, { question: 'How does the user want commit messages written?', answer: 'Short, imperative, in English.' })
+    assert.equal(brain.dream().enrichment.promote, 1)
+    const offer = brain.review({ action: 'list' }).proposals.find((p) => p.kind === 'promote')
+    assert.equal(offer.payload.file, join(home, '.claude', 'CLAUDE.md'))
+    const applied = brain.review({ action: 'apply', id: offer.id })
+    const kiro = join(home, '.kiro', 'steering', 'synapse-rules.md')
+    assert.deepEqual(applied.also, [join(home, '.codex', 'AGENTS.md'), kiro])
+    assert.ok(hasRule(join(home, '.claude', 'CLAUDE.md'), fact.id))
+    assert.ok(readFileSync(join(home, '.codex', 'AGENTS.md'), 'utf8').startsWith('# My Codex notes\n'))
+    assert.ok(hasRule(join(home, '.codex', 'AGENTS.md'), fact.id))
+    assert.ok(readFileSync(kiro, 'utf8').startsWith('---\ninclusion: always\n---\n'), 'Kiro always includes it')
+
+    // Deleted from CLAUDE.md by hand: the copies go too, and the Kiro file Synapse made.
+    const claude = join(home, '.claude', 'CLAUDE.md')
+    writeFileSync(claude, readFileSync(claude, 'utf8').split('\n').filter((row) => !row.includes(fact.id)).join('\n'))
+    assert.equal(brain.dream().enrichment.demoted, 1)
+    assert.ok(!hasRule(join(home, '.codex', 'AGENTS.md'), fact.id))
+    assert.equal(readFileSync(join(home, '.codex', 'AGENTS.md'), 'utf8'), '# My Codex notes\n')
+    assert.ok(!existsSync(kiro))
+  } finally {
+    brain.close()
+  }
+})
+
+test('a global rule skips apps that are not installed, and uses AGENTS.override.md when Codex reads that', () => {
+  const dir = tempDir()
+  const home = join(dir, 'home')
+  mkdirSync(join(home, '.codex'), { recursive: true })
+  writeFileSync(join(home, '.codex', 'AGENTS.override.md'), '# Override\n')
+  const brain = new Brain({ config: testConfig(dir), rulesHome: home, rulesEnv: {} })
+  try {
+    const fact = brain.remember({ question: 'Which language does the user write code comments in?', answer: 'English.', scope: 'global' })
+    const result = brain.promote(fact.id)
+    assert.deepEqual(result.also, [join(home, '.codex', 'AGENTS.override.md')])
+    assert.ok(!existsSync(join(home, '.kiro')))
+    brain.forget(fact.id)
+    assert.equal(readFileSync(join(home, '.codex', 'AGENTS.override.md'), 'utf8'), '# Override\n')
+  } finally {
+    brain.close()
+  }
+})

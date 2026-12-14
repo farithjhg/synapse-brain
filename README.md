@@ -47,7 +47,7 @@ On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's
 
 Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
 
-Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`.
+Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
@@ -111,7 +111,7 @@ A project is a git repository, named by its remote (`github.com/you/app`), so ev
 A fact that helped 5 times, was never marked wrong or outdated, and was taught at least 2 weeks ago is offered in Review as a standing rule. Applying it writes one line into a marked section of an instructions file, so it applies every time instead of depending on recall:
 
 - a project fact goes into the project's `CLAUDE.md`, or its `AGENTS.md` if that is the one it has, in the folder Synapse has run in most. Never into a temporary clone (an orchestrator's per-task workspace under the system temp folder): if that is the only place Synapse has seen the project, the review shows the line to add by hand;
-- a global fact goes into `~/.claude/CLAUDE.md`.
+- a global fact goes into `~/.claude/CLAUDE.md`, and also into Codex's `~/.codex/AGENTS.md` and a Kiro steering file (`~/.kiro/steering/synapse-rules.md`, always included) when those apps are installed.
 
 Recall still answers it, for apps that don't read that file. Delete its line and it becomes a plain memory again. Forgetting the fact, or marking it wrong or outdated, removes the line. It is always a proposal: each line there costs context in every session, so you decide. If code can check the rule (a format, an import), ask your agent for a lint rule or a test instead. The thresholds are `brain.promoteAfterHelpful` and `brain.promoteAfterDays` in `config.json`.
 
