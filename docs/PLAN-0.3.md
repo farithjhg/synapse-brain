@@ -326,7 +326,7 @@ B is the likely one: the agent words the move differently and forgets `replaces`
 
 **Tests.** Case B: remember warns; recall gives no confident "New York"; applying the proposal makes "San Francisco" the answer and keeps "New York" as history. Two facts on different subjects that share words (where Luis lives, where Luis works) raise no conflict. The case joins the personal-memory benchmark (7a).
 
-## 11. From an outside code review (14 December 2026)
+## 11. From an outside code review (14 December 2026, issues #19–#22)
 
 A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0.3.1: memory files readable by their owner only, a 400 instead of a 500 for a malformed path, numbers that aren't numbers, the secret guard's Spanish false positives and Azure keys, a useless comparison. Left for later:
 
