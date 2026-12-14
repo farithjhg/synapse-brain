@@ -16,7 +16,8 @@
     "config.example.json",
     "README.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "!web/assets/logo-wordmark.png"
   ],
   "scripts": {
     "start": "node src/cli.js serve",
