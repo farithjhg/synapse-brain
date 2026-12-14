@@ -9,6 +9,9 @@
 - **Read-only mode.** `SYNAPSE_READ_ONLY=1` (or `mcp.readOnly` in `config.json`) lets an agent recall, search, traverse, check stats and list the review queue, and nothing else: the tools that store or change memory are hidden and refused, and the LLM fallback stores nothing. For agents that read outside content (email, web pages, webhooks), as Anthropic's guide on always-on agents recommends. The dashboard still edits everything.
 - **Global rules reach Codex and Kiro.** A global fact promoted to a standing rule was written only to `~/.claude/CLAUDE.md`. It now also goes to Codex's global `~/.codex/AGENTS.md` (its `AGENTS.override.md` when Codex reads that) and to `~/.kiro/steering/synapse-rules.md`, always included, when those apps are installed. Deleting the line from CLAUDE.md, forgetting the fact or marking it wrong takes the copies out too.
 - **`init` adds the reminder hook to Codex.** Codex reads user hooks from `~/.codex/hooks.json` (the same shape as Claude Code's) and adds a hook's output to the model's context, so `init` now adds the same short reminder there, naming the tools plainly. Codex asks you to trust a new hook once with `/hooks`; `init` says so. `--no-hook` skips it.
+- **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
+- **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
+- **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
 
 ## 0.3.0
 
@@ -48,6 +51,9 @@ Nothing to migrate. Rerun `npx synapse-brain@latest init` to get the new hook wo
 ## 0.2.4
 
 - **`init` adds a Claude Code hook that reminds Claude to use memory with every prompt.** The CLAUDE.md note is read once, at the start of a session, and fresh sessions still skipped memory in about 1 task in 10; in a long session it fades further. `init` now adds a `UserPromptSubmit` hook to `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) whose output, a one-line reminder to recall the user's preferences and the project's conventions before starting and to remember durable facts, Claude sees with each message. It is a single-quoted `echo`, so no process starts on every prompt. Your other settings and hooks are kept, the old file is copied to `settings.json.bak`, an invalid file is left alone, and rerunning `init` refreshes the hook instead of adding a second one. `--no-hook` skips it.
+- **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
+- **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
+- **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
 - `init` honours `CLAUDE_CONFIG_DIR` for the CLAUDE.md note too.
 
 ## 0.2.3

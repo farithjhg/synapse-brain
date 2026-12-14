@@ -756,6 +756,30 @@ function renderAttention(stats) {
     : 'LLM key, embeddings, security and maintenance'
 }
 
+/* ---------------------------------------------------------- keyword banner */
+
+/**
+ * Recall by keywords answers about a tenth as often as recall by meaning: say
+ * so on the main page, not only on the Config page, with how to fix it.
+ */
+function renderKeywordBanner(stats) {
+  const banner = $('#keyword-banner')
+  const emb = stats.embedding
+  if (ONLINE || !emb) {
+    banner.hidden = true
+    return
+  }
+  const off = emb.provider === 'none'
+  const down = emb.state === 'unavailable'
+  banner.hidden = !(off || down)
+  if (banner.hidden) return
+  banner.textContent = off
+    ? 'Recall is matching by keywords only, so it answers far less often. To match by meaning, set embedding.provider to "ollama" in config.json and restart Synapse.'
+    : emb.provider === 'auto'
+      ? `Recall is matching by keywords only, so it answers far less often. To match by meaning, install Ollama and run "ollama pull ${emb.model}"; Synapse picks it up within a minute.`
+      : `Recall is matching by keywords only until Synapse can reach ${emb.model}. Check that Ollama is running and the model is pulled.`
+}
+
 /* ---------------------------------------------------------------- refresh */
 
 async function refresh({ silent = true } = {}) {
@@ -776,6 +800,7 @@ async function refresh({ silent = true } = {}) {
     const previousCount = state.total
     renderStats(stats)
     renderAttention(stats)
+    renderKeywordBanner(stats)
     if (graph) setGraph(graph)
     renderFeed(feed.episodes ?? [])
     if (graph && state.loaded && graph.total > previousCount) {

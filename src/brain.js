@@ -2281,7 +2281,8 @@ export class Brain {
           neuron.hits === 0 &&
           ageDays > config.pruneAfterDays
         if (isStale) {
-          this.store.deleteNeuron(neuron.id)
+          // Kept as history, reason "pruned": it can be found and restored.
+          this._retire(neuron.id, { reason: 'pruned' }, now)
           prunedNeurons += 1
           continue
         }

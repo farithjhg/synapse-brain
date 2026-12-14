@@ -63,7 +63,7 @@ node src/cli.js init     # connect your apps to this checkout
 
 ## What makes it different
 
-- **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown", and your AI asks you instead of guessing.
+- **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown". Memory never hands your AI a fact nobody taught it (unless you turn on the optional LLM fallback, whose answers are marked unverified). It tells your AI to ask you rather than guess; whether it does is up to the AI.
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
 - **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts; irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.

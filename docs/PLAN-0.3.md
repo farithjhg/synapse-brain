@@ -178,7 +178,7 @@ The rest holds. In order:
 
 **Decision.** Change the thresholds only if this set shows a problem, and keep ABCD's numbers next to it so neither gets worse unnoticed.
 
-### 7b. Dream never deletes without history
+### 7b. Dream never deletes without history (done in 0.3.1)
 
 **Problem.** Dream prunes a fact with `deleteNeuron`: no history, no undo. It is the only path besides `forget` that leaves nothing behind. The risk is small (dream runs only when asked, and prunes only facts never recalled whose strength fell under 0.06, about 220 consolidations from the start), but it breaks the promise that every change can be undone.
 
@@ -186,13 +186,13 @@ The rest holds. In order:
 
 **Tests.** A pruned fact is in history and `restore` brings it back.
 
-### 7c. Keyword mode is visible where people look
+### 7c. Keyword mode is visible where people look (done in 0.3.1)
 
 **Problem.** When Ollama is not running, recall falls back to keywords. The Config page says so, and each answer carries `basis.scoring`, but the memory map's main page doesn't. A person can think they have recall by meaning and get keywords, which answer about a tenth as often.
 
 **Design.** A banner on the main page while recall uses keywords, with the same hint the Config page gives (install Ollama and pull the model, or start it).
 
-### 7d. Say what "doesn't make things up" covers
+### 7d. Say what "doesn't make things up" covers (done in 0.3.1)
 
 **Problem.** The README says "your AI asks you instead of guessing". Synapse can't promise that: when memory says "don't know", the agent may still answer from what it knows and guess.
 
