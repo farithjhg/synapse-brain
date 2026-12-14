@@ -1,3 +1,4 @@
+import { bounded } from './bounds.js'
 import { Store, newId } from './db.js'
 import { findSecret } from './secrets.js'
 import {
@@ -788,8 +789,8 @@ export class Brain {
       // On a tie, the project's own fact comes first.
       .sort((a, b) => b.score - a.score || (b.neuron.scope ? 1 : 0) - (a.neuron.scope ? 1 : 0))
 
-    const threshold = Number(options.minScore != null ? options.minScore : this.config.retrieval.answerThreshold)
-    const topK = Math.max(1, Math.min(20, Number(options.topK ?? this.config.retrieval.topK)))
+    const threshold = bounded(options.minScore, this.config.retrieval.answerThreshold, 0, 1)
+    const topK = bounded(options.topK, this.config.retrieval.topK, 1, 20)
     const matches = ranked.slice(0, topK).map((entry) => this._matchView(entry))
     const best = ranked[0]
 
@@ -804,7 +805,7 @@ export class Brain {
       ? ranked.find((entry) => answerKey(entry.neuron) !== answerKey(best.neuron) && !(best.neuron.scope && !entry.neuron.scope))
       : null
     const margin = best ? best.score - (rival?.score ?? 0) : 0
-    const useMargin = Boolean(semantic) && options.minScore == null
+    const useMargin = Boolean(semantic) && !Number.isFinite(Number(options.minScore ?? NaN))
     const retrieval = this.config.retrieval
     let confident
     if (!best) confident = false
@@ -2005,7 +2006,7 @@ export class Brain {
 
   searchKeywords(queryInput, options = {}) {
     const query = clean(queryInput, 4000)
-    const limited = Math.max(1, Math.min(50, Number(options.limit ?? 10)))
+    const limited = bounded(options.limit, 10, 1, 50)
     if (!query) return { query: '', matches: [] }
     const now = Date.now()
     const words = wordTokens(query)
@@ -2102,7 +2103,7 @@ export class Brain {
   }
 
   graph(options = {}) {
-    const limit = Math.max(1, Math.min(2000, Number(options.limit ?? 400)))
+    const limit = bounded(options.limit, 400, 1, 2000)
     const snap = this._snapshot()
     const neurons = [...snap.neurons]
       .sort((a, b) => b.strength + b.hits * 0.02 - (a.strength + a.hits * 0.02))

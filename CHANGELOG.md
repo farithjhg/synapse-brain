@@ -12,6 +12,12 @@
 - **Dream never deletes without history.** A weak fact nobody ever recalled used to be deleted by `dream`, with no undo. It now goes to history with reason `pruned`, where it can be found (`search` with `history`) and restored.
 - **Keyword mode shows on the main page.** When recall falls back to keywords (Ollama not running, or embeddings off), a banner on the memory map says so and how to fix it. Before, only the Config page did.
 - **What "doesn't guess" covers.** The README now says what memory guarantees: it never gives a fact nobody taught it, and says when it doesn't know. Whether the agent then asks you or guesses is up to the agent.
+- **Hardening from an outside code review.**
+  - The memory database (and its `-wal` and `-shm` files), `config.json` and the online mode's accounts database are created readable by their owner only. On macOS and Linux they used to be readable by every account on the computer. Existing files are tightened when opened.
+  - A malformed `%` escape in a path answers 400 (local API) or "unknown memory" (online), not a server error.
+  - A number from a query string or a tool argument that isn't a number (`limit=abc`, `topK=NaN`) falls back to the default instead of reaching SQL. Limits were already capped.
+  - The secret guard no longer refuses Spanish sentences like "La clave: probar en staging": after "password", "contraseña" or "clave", the value must look like a password (a digit, a symbol, or mixed case). It now also catches Azure storage keys and SAS signatures, and long values after a named key (`AZURE_OPENAI_API_KEY=…`, `subscription key: …`).
+  - A useless constant-time comparison of a hash with itself is gone from the online mode.
 
 ## 0.3.0
 

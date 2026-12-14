@@ -270,7 +270,8 @@ export async function startHttpServer({ brain, config, attempts = 8 }) {
       }
       json(response, 404, { error: 'not found' })
     } catch (error) {
-      const status = Number(error?.status) || 500
+      // A malformed %-escape in the path is a bad request, not a server error.
+      const status = Number(error?.status) || (error instanceof URIError ? 400 : 500)
       if (status >= 500) console.error(`[synapse] http error: ${error?.stack ?? error}`)
       json(response, status, { error: error?.message ?? 'internal error' })
     }

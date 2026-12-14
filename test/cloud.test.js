@@ -237,3 +237,10 @@ test('cloud: the rate limiter prunes instead of resetting everyone', async () =>
   limiter.allow('victim', 4)
   assert.equal(limiter.allow('c', 5), false, 'newer counts survive')
 })
+
+test('a malformed token in the path is an unknown memory, not a server error', async () => {
+  await withCloud({}, async ({ base, rpc }) => {
+    assert.equal((await fetch(`${base}/m/%zz`)).status, 404)
+    assert.equal((await rpc(`${base}/mcp/%zz`, 'tools/list', {})).status, 401)
+  })
+})

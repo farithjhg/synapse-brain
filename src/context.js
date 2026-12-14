@@ -1,3 +1,4 @@
+import { bounded } from './bounds.js'
 import { newId } from './db.js'
 import { entityKey, extractEntities, normalizeText, wordTokens } from './embed.js'
 import { ruleLine } from './rules.js'
@@ -111,8 +112,8 @@ function nodeView(snap, id, type, depth) {
  */
 export function traverse(brain, input = {}) {
   const snap = brain._snapshot()
-  const depthLimit = Math.max(0, Math.min(4, Number(input.depth ?? 2)))
-  const limit = Math.max(1, Math.min(200, Number(input.limit ?? 40)))
+  const depthLimit = bounded(input.depth, 2, 0, 4)
+  const limit = bounded(input.limit, 40, 1, 200)
   const relations = Array.isArray(input.relations) && input.relations.length ? new Set(input.relations) : null
   const hubSize = Math.max(8, Math.min(200, Number(input.hubSize ?? 40)))
   const start = resolveStart(brain, snap, input.start)

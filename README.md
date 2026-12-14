@@ -149,7 +149,7 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 
 ## Security
 
-- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it.
+- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it. The memory files (`synapse.db`, `config.json`, the saved key) are readable by your account only.
 - **Agents that read outside content:** run them with `SYNAPSE_READ_ONLY=1` so nothing they read can be stored as memory.
 - **Online mode:**
   - Memory links are random 256-bit tokens, stored only as hashes.

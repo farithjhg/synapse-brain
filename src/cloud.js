@@ -12,10 +12,11 @@
  * - Tokens in URLs never leave the page: Referrer-Policy is no-referrer, and
  *   request logs redact them.
  */
-import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { mkdirSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
+import { ownerOnly } from './db.js'
 import { extname, join, resolve, sep } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { Brain } from './brain.js'
@@ -37,6 +38,15 @@ export const CLOUD_DEFAULTS = {
   // Only behind a reverse proxy you run: then the address it appends to
   // X-Forwarded-For, and its X-Forwarded-Proto, are believed.
   trustProxy: false,
+}
+
+/** A path part decoded, or '' when it is malformed (%zz): an unknown token, not a server error. */
+function safeDecode(part) {
+  try {
+    return decodeURIComponent(part)
+  } catch {
+    return ''
+  }
 }
 
 const MIME = {
@@ -139,6 +149,8 @@ export function clientIp(request, trustProxy) {
 /** Accounts: id, display name, token hash. */
 export class AccountStore {
   constructor(path) {
+    if (!existsSync(path)) closeSync(openSync(path, 'a', 0o600))
+    ownerOnly(path)
     this.db = new DatabaseSync(path)
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA busy_timeout = 5000;')
     this.db.exec(`CREATE TABLE IF NOT EXISTS accounts (
@@ -161,9 +173,8 @@ export class AccountStore {
     if (!TOKEN_RE.test(String(token ?? ''))) return null
     const hash = hashToken(token)
     const row = this.db.prepare('SELECT id, name, token_hash, created_at FROM accounts WHERE token_hash = ?').get(hash)
+    // Found by the token's SHA-256: no comparison of the token itself can leak.
     if (!row) return null
-    // The lookup is by hash already; compare anyway in constant time.
-    if (!timingSafeEqual(Buffer.from(row.token_hash), Buffer.from(hash))) return null
     return { id: row.id, name: row.name, createdAt: row.created_at }
   }
 
@@ -378,7 +389,7 @@ export function createCloudServer({ config, options = {} }) {
 
       // MCP: /mcp/<token>, or /mcp with a bearer token.
       if (path === '/mcp' || path.startsWith('/mcp/')) {
-        const fromPath = path.startsWith('/mcp/') ? decodeURIComponent(path.slice(5)) : ''
+        const fromPath = path.startsWith('/mcp/') ? safeDecode(path.slice(5)) : ''
         const bearer = String(request.headers.authorization ?? '').match(/^Bearer\s+(\S+)$/i)?.[1] ?? ''
         const account = accounts.byToken(fromPath || bearer)
         if (!account) {
@@ -390,7 +401,7 @@ export function createCloudServer({ config, options = {} }) {
       // A person's memory map and connect page: /m/<token>/...
       const memoryMatch = path.match(/^\/m\/([^/]+)(\/.*)?$/)
       if (memoryMatch) {
-        const token = decodeURIComponent(memoryMatch[1])
+        const token = safeDecode(memoryMatch[1])
         const account = accounts.byToken(token)
         if (!account) return serveFile(response, cloudDir, 'missing.html', null, 404)
         return await handleMemoryPage(request, response, account, token, memoryMatch[2] ?? '', url)

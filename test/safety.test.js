@@ -14,6 +14,11 @@ test('secrets: credentials are recognised', () => {
     'The wifi password is hunter22': 'a password',
     'postgres://admin:s3cret@db.internal:5432/app': 'a connection string with a password',
     'card 4111 1111 1111 1111 exp 12/29': 'a card number',
+    'la contraseña es Gato$2024': 'a password',
+    'DefaultEndpointsProtocol=https;AccountName=acme;AccountKey=Zm9vYmFyYmF6cXV4cXV1eGNvcmdlZ3JhdWx0Z2FycGx5d2FsZG8=': 'an Azure storage key',
+    'https://acme.blob.core.windows.net/c/f?sv=2022&sig=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%2Babc': 'an Azure shared access signature',
+    'AZURE_OPENAI_API_KEY=3f2a9c8d7e6b5a4f3e2d1c0b9a8f7e6d': 'an API key',
+    'subscription key: 0123456789abcdef0123456789abcdef': 'an API key',
   }
   for (const [text, kind] of Object.entries(cases)) assert.equal(findSecret(text), kind, text)
 })
@@ -26,6 +31,12 @@ test('secrets: ordinary facts are not mistaken for secrets', () => {
     'Call +1 415 555 0199 for support.',
     'The API lives at https://api.example.com/v2/users',
     'Use sk-learn style naming for the model files.',
+    // "clave" is also "the key point" in Spanish.
+    'La clave: probar siempre en staging antes de desplegar.',
+    'La clave es pasarlo por review.',
+    'The secret: always run the tests first.',
+    'token: use the GitHub App, not a personal token.',
+    'tokenizer: sentencepiece_model_v2_final_large',
   ]) assert.equal(findSecret(text), null, text)
 })
 

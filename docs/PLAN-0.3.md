@@ -326,6 +326,32 @@ B is the likely one: the agent words the move differently and forgets `replaces`
 
 **Tests.** Case B: remember warns; recall gives no confident "New York"; applying the proposal makes "San Francisco" the answer and keeps "New York" as history. Two facts on different subjects that share words (where Luis lives, where Luis works) raise no conflict. The case joins the personal-memory benchmark (7a).
 
+## 11. From an outside code review (14 December 2026)
+
+A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0.3.1: memory files readable by their owner only, a 400 instead of a 500 for a malformed path, numbers that aren't numbers, the secret guard's Spanish false positives and Azure keys, a useless comparison. Left for later:
+
+### 11a. A local token for the memory map
+
+**Problem.** The local API has no login. Programs of the same account can read `synapse.db` directly, so a token doesn't help there; it helps on a computer shared with other accounts, which can reach `127.0.0.1:4319`.
+
+**Design.** A random token in `runtime.json` (owner only). `synapse open` and the link `init` prints pass it once in the URL fragment; the page keeps it and sends it in a header. Requests without it get 401. The MCP server (stdio) needs none.
+
+**Tests.** Without the token, the API answers 401; with it, as today. The page opened by `synapse open` works.
+
+### 11b. A cap on accounts in the online mode
+
+**Problem.** Sign-up allows 10 memories per hour per address and has no total cap, so a public server's disk can fill.
+
+**Design.** `maxAccounts` (default 1,000) and a free-disk floor: past either, sign-up answers 503 with a plain message, and the server logs it. No automatic deletion of inactive accounts: it is someone's memory. An `admin` command lists inactive ones for the operator to remove.
+
+**Tests.** Sign-up past the cap answers 503; existing memories keep working.
+
+### 11c. Split brain.js
+
+**Problem.** One file of about 2,400 lines holds the `Brain` class: recall, remember, curation, rules, embeddings, dream. It is hard to review.
+
+**Design.** Move recall, remember, rules and dream into their own modules that take the brain, as `context.js` already does, with no change in behaviour. The tests are the safety net; ABCD must give the same numbers.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
@@ -337,12 +363,13 @@ B is the likely one: the agent words the move differently and forgets `replaces`
    4. Read-only mode (9a).
    5. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
    6. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
-   7. A security scan with codex-security (9l), before the release.
-4. **0.3.2:** many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
+   7. A security scan with codex-security (9l), before the release. The small fixes from the outside code review (item 11) are in.
+4. **0.3.2:** a local token for the memory map (11a) and a cap on online accounts (11b); many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
 5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
 6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
 7. **0.3.x:** trust that grows (item 4), then the recall hook (item 3), opt-in, made the default only if the measurement supports it. Codex can call an MCP tool from a hook, which may make item 3 simpler there.
-8. **Later:** promote to a skill (9f), after item 6 has real use; ChatGPT through MCP Extensions (9j), after the online mode has OAuth.
+8. **When it is quiet:** split brain.js (11c), with ABCD before and after.
+9. **Later:** promote to a skill (9f), after item 6 has real use; ChatGPT through MCP Extensions (9j), after the online mode has OAuth.
 
 ## What we don't copy
 
