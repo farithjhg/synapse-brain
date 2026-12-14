@@ -52,6 +52,7 @@ Usage:
 Environment:
   SYNAPSE_HOME    folder for config.json and data/ (default: ~/.synapse)
   SYNAPSE_PROJECT project for new facts and recall (default: the git repository of the current folder)
+  SYNAPSE_READ_ONLY=1  agents can recall and browse, never store or change (for agents that read outside content)
   BRAIN_CONFIG    path to config.json (overrides SYNAPSE_HOME)
   BRAIN_DATA_DIR  directory for synapse.db (overrides SYNAPSE_HOME)
   PORT, HOST, SYNAPSE_PUBLIC_URL   online service address (synapse cloud)

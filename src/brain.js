@@ -911,7 +911,8 @@ export class Brain {
       : 'Several stored facts match about equally well, so none is returned as the answer. Check matches and pick one, or ask the user.'
 
     // Unknown: let the configured LLM answer, then persist what it learned.
-    if (this.config.llm.enabled && this.apiKey) {
+    // A read-only caller (options.learn false) never gets an answer stored.
+    if (this.config.llm.enabled && this.apiKey && options.learn !== false) {
       const llm = await askLLM({
         question: query,
         apiKey: this.apiKey,

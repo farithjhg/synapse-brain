@@ -69,6 +69,12 @@ export const DEFAULTS = {
     host: '127.0.0.1',
     port: 4319,
   },
+  mcp: {
+    // Read-only for agents (SYNAPSE_READ_ONLY=1): recall and browse, never
+    // store or change. For agents that read outside content (email, web pages,
+    // webhooks), which could otherwise teach memory something false.
+    readOnly: false,
+  },
 }
 
 function isPlainObject(value) {
@@ -117,6 +123,9 @@ export function loadConfig(overrides = {}) {
   if (process.env.SYNAPSE_EMBEDDING) config.embedding.provider = String(process.env.SYNAPSE_EMBEDDING)
   if (process.env.SYNAPSE_OLLAMA_URL) config.embedding.url = String(process.env.SYNAPSE_OLLAMA_URL)
   if (process.env.SYNAPSE_EMBEDDING_MODEL) config.embedding.model = String(process.env.SYNAPSE_EMBEDDING_MODEL)
+  if (process.env.SYNAPSE_READ_ONLY !== undefined && process.env.SYNAPSE_READ_ONLY !== '') {
+    config.mcp = { ...config.mcp, readOnly: /^(1|true|yes|on)$/i.test(process.env.SYNAPSE_READ_ONLY) }
+  }
   const dataDir = resolve(
     process.env.BRAIN_DATA_DIR || (useCheckout && existsSync(join(ROOT, 'data', 'synapse.db')) ? join(ROOT, 'data') : join(home, 'data')),
   )

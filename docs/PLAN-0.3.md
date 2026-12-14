@@ -233,7 +233,7 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 
 **Where Synapse stands apart.** Claude Code and Codex now ship their own memory, each inside its own app. Claude Managed Agents hosts a memory store. Synapse is the one memory shared across apps and agents (the Kiro correction answering in Claude Code). That is the message.
 
-### 9a. Read-only mode
+### 9a. Read-only mode (done in 0.3.1)
 
 **Problem.** Anthropic's guide stresses a read-only store when the agent handles external content (emails, webhooks, web pages). A malicious text could otherwise make an agent remember something false. Synapse has no such mode, and agents that work alone (item 8, Symphony) make it matter.
 

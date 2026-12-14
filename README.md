@@ -128,6 +128,8 @@ Recall still answers it, for apps that don't read that file. Delete its line and
 
 The server also tells agents what's worth storing: preferences, decisions, conventions, people and fixes. It tells them not to store chit-chat or guesses.
 
+**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused, and the LLM fallback stores nothing. You still edit everything from the dashboard.
+
 ## Command line
 
 ```bash
@@ -148,6 +150,7 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 ## Security
 
 - **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it.
+- **Agents that read outside content:** run them with `SYNAPSE_READ_ONLY=1` so nothing they read can be stored as memory.
 - **Online mode:**
   - Memory links are random 256-bit tokens, stored only as hashes.
   - Every memory is a separate database.
