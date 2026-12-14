@@ -241,7 +241,7 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 
 **Tests.** In read-only mode the write tools are not listed and refuse when called; recall still answers.
 
-### 9b. Rules never land in a temporary clone
+### 9b. Rules never land in a temporary clone (done in 0.3.1)
 
 **Problem.** Item 6 writes a promoted project fact into the project's CLAUDE.md or AGENTS.md, at the folder Synapse last ran in. Symphony (and other orchestrators) run each issue in a fresh clone under a temp folder that is deleted when the issue closes. A rule would be lost there, or slip into that issue's pull request unasked.
 
@@ -305,7 +305,7 @@ The Agents SDK also ships for JavaScript (`@openai/agents`, with MCP and Session
 
 Read and left out: `openai/evals` (our ABCD eval already measures what matters, and the registry now takes only model-graded YAML evals) and `openai/openai-realtime-agents` (a voice demo).
 
-## 10. A newer fact in other words replaces the old one (14 December 2026)
+## 10. A newer fact in other words replaces the old one (14 December 2026; done in 0.3.1)
 
 **Source.** Google's "Why your AI agent keeps forgetting" (dev.to, Frank Guan, Nov 2026), the companion to Gemini's Memory Bank: "RAG is still the right tool for searching a knowledge base. Memory is a different job: keeping facts about a user current as they change." Its test: "I'm in New York", later "I moved to San Francisco", then "Where do I live now?". Commenters asked for a correction path and a `superseded_by` field, which Synapse has (feedback `wrong`, `replaces`, history).
 
@@ -322,7 +322,7 @@ B is the likely one: the agent words the move differently and forgets `replaces`
 **Design.**
 - **On remember.** When a new fact is about the same subject as a stored one (its question matches the stored fact's well) and the answers differ, the result says so: `mayReplace: { id, question }` and a line "This may replace "Where does Luis live?". If it does, remember again with replaces." Nothing is retired on a guess.
 - **On recall.** When two matching facts about the same subject disagree, recall returns no confident answer: both are shown, newest first, and the note asks the agent to pick and pass `replaces`, or ask the user.
-- **In review.** A conflict nobody settled within a day becomes a proposal, kind `conflict`: apply retires the older fact (replaced by the newer), discard keeps both.
+- **In review.** The conflict is a proposal at once, kind `conflict`: apply retires the older fact (replaced by the newer, which then also answers the old question), discard keeps both. (Done in 0.3.1.)
 
 **Tests.** Case B: remember warns; recall gives no confident "New York"; applying the proposal makes "San Francisco" the answer and keeps "New York" as history. Two facts on different subjects that share words (where Luis lives, where Luis works) raise no conflict. The case joins the personal-memory benchmark (7a).
 

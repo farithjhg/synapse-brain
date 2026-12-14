@@ -1242,10 +1242,11 @@ const KIND_LABEL = {
   outdated: 'Outdated',
   flagged: 'Flagged wrong',
   promote: 'Make it a rule',
+  conflict: 'May be replaced',
 }
 
-const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge', promote: 'Write the rule' }
-const DISCARD_LABEL = { stale: 'Keep', outdated: 'Restore', lookalike: 'Keep both', promote: 'Keep as memory' }
+const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge', promote: 'Write the rule', conflict: 'Use the newer one' }
+const DISCARD_LABEL = { stale: 'Keep', outdated: 'Restore', lookalike: 'Keep both', promote: 'Keep as memory', conflict: 'Keep both' }
 
 function renderProposals(queue) {
   const list = $('#review')

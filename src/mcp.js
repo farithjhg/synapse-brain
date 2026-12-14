@@ -27,7 +27,7 @@ When to recall:
 What to remember (call remember with a self-contained question and a complete answer):
 - Durable facts: the user's preferences and how they like to work, project conventions and setup, decisions and their reasons, people and roles, recurring problems and their fixes.
 - When the user corrects something, remember the corrected answer with the same question; it replaces the old one, which stays as history.
-- When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history.
+- When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history, and the new one also answers the old question. If remember says the new fact may replace another (mayReplace), and it does, remember it again with replaces set to that id; if both hold, leave them.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
 
 Memory is kept per project. Facts about a project (its conventions, setup, decisions, fixes) belong to that project and answer only there; facts about the user (preferences, how they want you to work, people, general rules) are global and answer everywhere. remember picks one for you; pass scope to choose, and pass scope "global" for a fact about the user or how they want you to work. The project is the git repository Synapse was started in; if you work in another one, pass project with its folder path.
@@ -185,7 +185,7 @@ const TOOLS = [
     name: 'review',
     title: 'Review held changes',
     description:
-      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, stale, outdated or flagged facts, and facts that kept helping, offered as standing rules for CLAUDE.md or AGENTS.md); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated or wrong fact restores it.',
+      'The curation queue. list shows changes the policy held for review (LLM answers, corrections, look-alike facts, contradictions, newer facts that may replace older ones, stale, outdated or flagged facts, and facts that kept helping, offered as standing rules for CLAUDE.md or AGENTS.md); apply or discard decides one. Applying a contradiction needs keep set to the fact id that is right. Discarding an outdated or wrong fact restores it.',
     inputSchema: {
       type: 'object',
       properties: {

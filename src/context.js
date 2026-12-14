@@ -277,6 +277,16 @@ function applyProposal(brain, proposal, input, now) {
       const entry = brain._retire(proposal.neuronId, { reason: proposal.kind === 'stale' ? 'stale' : 'wrong', note: proposal.payload?.note ?? '' }, now)
       return { removed: proposal.neuronId, historyId: entry.id }
     }
+    case 'conflict': {
+      // Applying says the newer fact replaces the older one.
+      const older = store.getNeuron(payload.olderId ?? proposal.neuronId)
+      const newer = store.getNeuron(payload.newerId)
+      if (!older) return { note: 'The older fact no longer exists.' }
+      if (!newer) return { note: 'The newer fact no longer exists, so the older one stays.' }
+      brain._inheritQuestions(newer.id, older.id, now)
+      const entry = brain._retire(older.id, { reason: 'replaced', replacedBy: newer.id }, now)
+      return { replaced: older.id, by: newer.id, historyId: entry.id }
+    }
     case 'promote': {
       if (!proposal.neuronId || !store.getNeuron(proposal.neuronId)) return { note: 'The fact no longer exists.' }
       // The file named when it was offered, unless that folder is gone or a
