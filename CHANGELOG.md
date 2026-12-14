@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Tool results also come as `structuredContent`.** Every tool result still carries its JSON in a text block, and now the same object is also in `structuredContent`. Clients differ in which of the two they hand the model, so the result is the same in all of them. Errors are unchanged: text only.
+
 ## 0.3.1
 
 - **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.
