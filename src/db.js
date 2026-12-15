@@ -283,7 +283,9 @@ export class Store {
     // First: every app and parallel agent starts its own Synapse on this file,
     // and switching to WAL or creating the schema while another one writes
     // must wait for it, not fail with "database is locked".
-    this.db.exec('PRAGMA busy_timeout = 5000;')
+    // Wait up to 15 s for another process's write: an agent would rather
+    // wait than get "database is locked" (Windows locks files slowly).
+    this.db.exec('PRAGMA busy_timeout = 15000;')
     this.db.exec('PRAGMA journal_mode = WAL;')
     this.db.exec('PRAGMA synchronous = NORMAL;')
     this.db.exec('PRAGMA foreign_keys = ON;')
@@ -385,7 +387,17 @@ export class Store {
    * better-sqlite3 feature), so we manage the boundary manually.
    */
   transaction(fn) {
+    // Nested calls join the open transaction.
+    if (this.transactionDepth) {
+      this.transactionDepth += 1
+      try {
+        return fn()
+      } finally {
+        this.transactionDepth -= 1
+      }
+    }
     this.db.exec('BEGIN IMMEDIATE')
+    this.transactionDepth = 1
     try {
       const result = fn()
       this.db.exec('COMMIT')
@@ -393,6 +405,8 @@ export class Store {
     } catch (error) {
       try { this.db.exec('ROLLBACK') } catch { /* already rolled back */ }
       throw error
+    } finally {
+      this.transactionDepth = 0
     }
   }
 
