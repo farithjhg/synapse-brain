@@ -352,6 +352,18 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Design.** Move recall, remember, rules and dream into their own modules that take the brain, as `context.js` already does, with no change in behaviour. The tests are the safety net; ABCD must give the same numbers.
 
+## 12. A server that never starts is loud (15 December 2026, issue #24)
+
+**Problem.** Reported on Reddit by u/QuanTradin: when the server never starts, nothing tells the user. The agent app shows it as failed (Claude Code in `/mcp`), or the agent quietly works without memory. launchd failures only go to `dashboard.log`. The usual cause is a Node or OS update that moves `node` or `npx` behind an entry `init` wrote earlier; the launchd PATH fix in 0.3.0 only helps entries written since.
+
+**Design, in this order** (doctor first, as suggested: the hook only speaks inside an app that already loaded the server):
+
+1. `synapse doctor`: for each entry `init` wrote (Claude Code, Codex, Cursor, Claude Desktop, Kiro, the login plist), check that the command exists and that the server answers an MCP `initialize` within a few seconds. One line per app, and the command that fixes it (usually `init` again).
+2. A check on a timer, set up by `init --dashboard-at-login` (launchd on macOS, the Startup folder or a scheduled task on Windows, systemd user timer on Linux). Its result shows on the memory map as a banner, like the keyword banner. When `node` or `npx` itself is gone, a Node check can't run, so the timer starts with a shell check that shows a system notification.
+3. The hook reminder also tells the agent to say plainly when the Synapse tools are missing.
+
+**Tests.** Doctor on a fake home with a good entry, a missing command and a server that exits at once. The hook text stays safe to quote.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
@@ -364,7 +376,7 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
    5. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
    6. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
    7. A security scan with codex-security (9l), before the release. The small fixes from the outside code review (item 11) are in.
-4. **0.3.2:** a local token for the memory map (11a) and a cap on online accounts (11b); many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
+4. **0.3.2:** `synapse doctor` and the check on a timer, then the hook line (item 12); a local token for the memory map (11a) and a cap on online accounts (11b); many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
 5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
 6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
 7. **0.3.x:** trust that grows (item 4), then the recall hook (item 3), opt-in, made the default only if the measurement supports it. Codex can call an MCP tool from a hook, which may make item 3 simpler there.
