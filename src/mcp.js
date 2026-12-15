@@ -43,8 +43,12 @@ This memory is read-only here: recall, search, traverse, stats and review (list)
 // Tools that store or change memory: hidden and refused when read-only.
 const WRITE_TOOLS = new Set(['remember', 'feedback', 'forget', 'relate', 'dream'])
 
+// The same data goes in both fields: some clients hand the model only the
+// text block, others only structuredContent. structuredContent must be a JSON
+// object, so anything else is wrapped as { result }.
 const textResult = (value) => ({
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+  structuredContent: value !== null && typeof value === 'object' && !Array.isArray(value) ? value : { result: value ?? null },
   isError: false,
 })
 

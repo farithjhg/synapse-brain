@@ -12,6 +12,7 @@
   - `synapse doctor` reads the entry each app has, checks its command is on the PATH that app gets (apps opened from the Dock or a menu don't get the terminal's), starts it and waits for an MCP answer. One line per app, and the command that fixes it. It also checks the memory map started at login, with the last line of its log.
   - `init --dashboard-at-login` also runs it every six hours (launchd on macOS, a systemd user timer on Linux). A problem shows as a banner on the memory map, and as a system notification. The timer checks for Node with a shell line first, so a Node that is gone is still reported.
   - The Claude Code and Codex reminder tells the agent to say plainly when the Synapse tools are missing, instead of working without memory.
+- **Tool results also come as `structuredContent`.** Every tool result still carries its JSON in a text block, and now the same object is also in `structuredContent`. Clients differ in which of the two they hand the model, so the result is the same in all of them. Errors are unchanged: text only.
 
 ## 0.3.1
 
