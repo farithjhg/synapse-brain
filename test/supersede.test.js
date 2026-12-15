@@ -16,6 +16,11 @@ test('findSuperseded: a change about the same subject, asked the same way', () =
   ]
   const replaced = (question, answer) => findSuperseded({ question, answer }, facts)?.question ?? null
   assert.equal(replaced('Where did Luis move to?', 'Luis moved to San Francisco'), 'Where does Luis live?')
+  // A bare answer: the question "did ... move" says it changed.
+  assert.equal(replaced('Where did Luis move to?', 'San Francisco.'), 'Where does Luis live?')
+  assert.equal(replaced('Where did Luis relocate?', 'San Francisco'), 'Where does Luis live?')
+  // A how-to names the task; it is not a change.
+  assert.equal(replaced('How do I change where Luis lives?', 'Ask HR'), null)
   assert.equal(replaced('¿Dónde vive Luis ahora?', 'Se mudó a Madrid'), 'Where does Luis live?')
   assert.equal(replaced('Where does Luis work now?', 'Globex'), 'Where does Luis work?')
   assert.equal(replaced('What did billing switch to?', 'Billing switched to MySQL'), 'Which database does the billing service use?')
@@ -116,4 +121,18 @@ test('how-to facts that name a change are not taken as replacing anything', () =
   assert.equal(replaced('How does the customer change the shipping address?', 'Open the order, click Change, then enter the new address.'), null)
   assert.equal(replaced('How does the customer move an order to express shipping?', 'Now click Upgrade and confirm.'), null)
   assert.equal(replaced('How does the customer update the shipping address now?', 'It moved to the account page: Settings, Addresses.'), 'How does the customer update the shipping address?')
+})
+
+test('a bare answer to "Where did Luis move to?" still flags the older fact', async () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    const home = brain.remember({ question: 'Where does Luis live?', answer: 'New York.' })
+    const moved = brain.remember({ question: 'Where did Luis move to?', answer: 'San Francisco.' })
+    assert.equal(moved.mayReplace?.id, home.id)
+    // Until settled, recall does not give the old answer as a sure one.
+    const recalled = await brain.recall('Where does Luis live?')
+    assert.notEqual(recalled.answer, 'New York.')
+  } finally {
+    brain.close()
+  }
 })

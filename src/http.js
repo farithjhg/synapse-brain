@@ -1,6 +1,9 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { readFile, writeFile } from 'node:fs/promises'
-import { extname, join, normalize, resolve, sep } from 'node:path'
+import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
+import { readHealth } from './doctor.js'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -87,6 +90,122 @@ export function rejectForeign(request, { host, port, pathname = '' }) {
   return null
 }
 
+/**
+ * The memory map's key: other accounts on a shared computer can reach
+ * 127.0.0.1, so the map asks for a key that only this account can read. It is
+ * made once and kept, readable by its owner only, so every Synapse process on
+ * this account (each app starts its own) asks for the same one.
+ */
+const MIN_KEY_LENGTH = 32
+
+/** The key in `file`, or null when it is missing, empty or too short to be one. */
+function readKey(file) {
+  try {
+    const value = readFileSync(file, 'utf8').trim()
+    return value.length >= MIN_KEY_LENGTH ? value : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The key is written in full to a private temp file, then put in place in one
+ * step, so no other process ever reads a half-written key. An empty key would
+ * let any request through, so a key shorter than MIN_KEY_LENGTH (an empty or
+ * damaged file) is replaced, never used.
+ */
+export function dashboardKey(file) {
+  const existing = readKey(file)
+  if (existing) return existing
+  mkdirSync(dirname(file), { recursive: true })
+  const key = randomBytes(24).toString('base64url')
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(temp, `${key}\n`, { mode: 0o600 })
+  try {
+    try {
+      // Fails if the file exists: the first process to get here wins.
+      linkSync(temp, file)
+      return key
+    } catch {
+      // Another process made a good key first: use theirs.
+      const theirs = readKey(file)
+      if (theirs) return theirs
+      // A file that is empty or too short to be a key (or a disk with no
+      // hard links): replace it.
+      renameSync(temp, file)
+      return readKey(file) ?? key
+    }
+  } finally {
+    rmSync(temp, { force: true })
+  }
+}
+
+export const KEY_COOKIE = 'synapse_key'
+const ONE_YEAR = 365 * 24 * 60 * 60
+
+function sameKey(given, key) {
+  const a = Buffer.from(String(given ?? ''))
+  const b = Buffer.from(key)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function cookieValue(header, name) {
+  for (const part of String(header ?? '').split(';')) {
+    const index = part.indexOf('=')
+    if (index > 0 && part.slice(0, index).trim() === name) return part.slice(index + 1).trim()
+  }
+  return null
+}
+
+const LOCKED_PAGE = `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Synapse memory map</title><link rel="icon" href="/favicon.ico">
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;background:#0b1117;color:#d6e2ea;font:15px/1.55 system-ui,sans-serif}
+main{max-width:520px;padding:28px}h1{font-size:19px;margin:0 0 10px}code{background:#16212b;padding:2px 6px;border-radius:5px;font-size:14px}p{color:#9fb1bd}</style></head>
+<body><main><h1>This memory map is private to your account</h1>
+<p>It holds what your AI remembers, so it asks for a key only your account can read. Open it from a terminal:</p>
+<p><code>npx synapse-brain open</code></p>
+<p>Your browser keeps the key after that, so this address works on its own.</p></main></body></html>
+`
+
+/**
+ * Whether a request may go on without the key: the health check (doctor uses
+ * it) and the page's own code and icons, which hold no memory.
+ */
+function isPublic(request, pathname) {
+  if (pathname === '/api/health') return true
+  if (request.method !== 'GET' || pathname.startsWith('/api/')) return false
+  return !['/', '/index.html', '/settings', '/settings.html'].includes(pathname)
+}
+
+/**
+ * Check the memory map's key. Returns true when the request was answered
+ * here: a link with ?key= sets the cookie and comes back without it; without
+ * the key, pages get an explanation and the API a 401.
+ */
+function checkKey(request, response, { key, url, pathname }) {
+  const fromLink = url.searchParams.get('key')
+  if (fromLink !== null && request.method === 'GET' && !pathname.startsWith('/api/') && sameKey(fromLink, key)) {
+    url.searchParams.delete('key')
+    response.writeHead(303, {
+      location: `${pathname}${url.search}`,
+      'set-cookie': `${KEY_COOKIE}=${key}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${ONE_YEAR}`,
+      'cache-control': 'no-store',
+    })
+    response.end()
+    return true
+  }
+  const given = request.headers['x-synapse-key'] ?? cookieValue(request.headers.cookie, KEY_COOKIE)
+  if (isPublic(request, pathname) || sameKey(given, key)) return false
+  if (pathname.startsWith('/api/') || request.method !== 'GET') {
+    json(response, 401, { error: 'This memory map is private. Open it with: npx synapse-brain open', locked: true })
+  } else {
+    response.writeHead(401, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+    response.end(LOCKED_PAGE)
+  }
+  return true
+}
+
 async function serveStatic(response, webDir, pathname) {
   const pages = { '/': 'index.html', '/settings': 'settings.html' }
   const relative = pages[pathname] ?? normalize(pathname)
@@ -127,6 +246,8 @@ export async function handleApi(request, response, { brain, config, url, pathnam
     if (online) {
       delete stats.brain.dbPath
       delete stats.brain.dashboardUrl
+    } else if (config.paths?.doctorPath) {
+      stats.health = readHealth(config.paths.doctorPath)
     }
     json(response, 200, stats)
     return true
@@ -245,6 +366,7 @@ export async function handleApi(request, response, { brain, config, url, pathnam
 export async function startHttpServer({ brain, config, attempts = 8 }) {
   const { host, port } = config.http
   const webDir = config.paths.webDir
+  const key = config.http.token !== false && config.paths.keyPath ? dashboardKey(config.paths.keyPath) : null
 
   const server = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', `http://${request.headers.host ?? `${host}:${port}`}`)
@@ -257,6 +379,7 @@ export async function startHttpServer({ brain, config, attempts = 8 }) {
     }
 
     try {
+      if (key && checkKey(request, response, { key, url, pathname })) return
       if (pathname === '/favicon.ico') {
         await serveStatic(response, webDir, '/assets/favicon.ico')
         return

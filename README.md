@@ -45,7 +45,9 @@ For Claude Code it also adds a short note to `~/.claude/CLAUDE.md` telling Claud
 
 On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's folder in each app's entry. Apps opened from the Dock or a menu don't get your terminal's PATH, and without this they can't start Synapse when Node comes from nvm, Homebrew or Volta. If you switch Node versions with nvm, run `init` again. Running `init` again also updates entries an earlier version wrote; `--force` is only needed to replace someone else's `synapse` entry.
 
-Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
+Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. Open it the first time with `npx synapse-brain open`, which passes its key; after that the address alone works in that browser. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
+
+**If Synapse stops starting.** A Node or system update can move `node` or `npx`, and an app then quietly works without memory. `synapse doctor` starts Synapse the way each app does and says which can't, and why. With `--dashboard-at-login` it also runs every six hours (macOS, Linux): a problem shows on the memory map, and as a system notification when Node itself is gone. The Claude Code and Codex reminder tells the agent to say so when the Synapse tools are missing.
 
 Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
@@ -136,6 +138,8 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook] [--dashboard-at-login]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
+synapse open                                           # open the memory map with its key
+synapse doctor                                         # check that every app can still start Synapse
 synapse cloud                                          # online multi-user server
 synapse remember "Where are the runbooks?" "infra repo, runbooks/"
 synapse recall "where are the runbooks"
@@ -149,7 +153,7 @@ An LLM fallback (your Anthropic key answers unknown questions) exists but is **o
 
 ## Security
 
-- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. Any program on your computer can still reach it. The memory files (`synapse.db`, `config.json`, the saved key) are readable by your account only.
+- **Local mode:** listens on `127.0.0.1` only and refuses requests from other websites. The memory map asks for a key that only your account can read (`~/.synapse/dashboard.key`), so other accounts on a shared computer can't open it; `synapse open` passes it once and the browser keeps it. Programs running as you can still read your memory, as they can read any of your files. The memory files (`synapse.db`, `config.json`, the saved key) are readable by your account only. To turn the key off, set `"http": { "token": false }` in `config.json`.
 - **Agents that read outside content:** run them with `SYNAPSE_READ_ONLY=1` so nothing they read can be stored as memory.
 - **Online mode:**
   - Memory links are random 256-bit tokens, stored only as hashes.

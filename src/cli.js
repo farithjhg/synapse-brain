@@ -37,11 +37,20 @@ Usage:
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
       --no-hook                 don't add the hook (Claude Code, Codex) that reminds the agent to use memory with every prompt
-      --dashboard-at-login      also start the memory map (synapse serve) every time you log in
+      --dashboard-at-login      also start the memory map (synapse serve) every time you log in,
+                                and check every six hours that Synapse still starts (macOS, Linux)
+  synapse doctor                Check that every app set up can still start Synapse
+      --notify                  show a system notification when one can't
+      --quiet                   print only problems
+      --json                    print the report as JSON
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
+  synapse cloud accounts        List its memories, least recently used first
+      --inactive-days <n>       only those unused for n days
+  synapse cloud remove <id>     Delete one memory (stop the server first)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
   synapse serve                 Run only the dashboard/HTTP API
+  synapse open                  Open the memory map in your browser (starts it if it isn't running)
   synapse recall <query>        Query the brain from the shell
   synapse remember <q> <a>      Teach a fact from the shell
   synapse search <query>        Search stored facts
@@ -77,6 +86,10 @@ async function main() {
       'no-claude-md': { type: 'boolean' },
       'no-hook': { type: 'boolean' },
       'dashboard-at-login': { type: 'boolean' },
+      notify: { type: 'boolean' },
+      quiet: { type: 'boolean' },
+      json: { type: 'boolean' },
+      'inactive-days': { type: 'string' },
     },
   })
   const command = positionals[0] ?? 'mcp'
@@ -96,8 +109,28 @@ async function main() {
     if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
     return
   }
+  if (command === 'doctor') {
+    const { formatDoctor, notificationText, notify, runDoctor, saveReport } = await import('./doctor.js')
+    const report = await runDoctor({ logDir: synapseHome() })
+    try {
+      saveReport(report, join(synapseHome(), 'doctor.json'))
+    } catch {}
+    process.stdout.write(flags.json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctor(report, { quiet: Boolean(flags.quiet) }))
+    const text = notificationText(report)
+    if (text && flags.notify) notify(text)
+    if (text) process.exitCode = 1
+    return
+  }
   if (command === 'cloud') {
+    if (positionals[1] === 'accounts' || positionals[1] === 'remove') {
+      await runCloudAdmin(positionals.slice(1), flags)
+      return
+    }
     await runCloud()
+    return
+  }
+  if (command === 'open') {
+    await runOpen({ open: !flags['no-open'] })
     return
   }
   if (command === 'demo') {
@@ -258,6 +291,31 @@ async function runCloud() {
   process.on('SIGTERM', stop)
 }
 
+function cloudDataDir() {
+  return process.env.BRAIN_DATA_DIR ? loadConfig().paths.dataDir : join(synapseHome(), 'cloud')
+}
+
+async function runCloudAdmin([action, id], flags) {
+  const { listAccounts, removeAccount } = await import('./cloud.js')
+  const dataDir = cloudDataDir()
+  if (action === 'remove') {
+    if (!id) throw new Error('cloud remove needs an account id (see `synapse cloud accounts`)')
+    process.stdout.write(removeAccount({ dataDir, id }) ? `Deleted ${id} and its folder.\n` : `No account ${id}.\n`)
+    return
+  }
+  const days = Number(flags['inactive-days'] ?? 0)
+  const accounts = listAccounts({ dataDir, inactiveDays: Number.isFinite(days) && days > 0 ? days : 0 })
+  if (flags.json) {
+    print(accounts)
+    return
+  }
+  const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : 'never')
+  process.stdout.write(`${accounts.length} memor${accounts.length === 1 ? 'y' : 'ies'} in ${dataDir}\n`)
+  for (const account of accounts) {
+    process.stdout.write(`  ${account.id}  last used ${day(account.lastSeenAt).padEnd(10)}  created ${day(account.createdAt)}  ${(account.bytes / 1024 / 1024).toFixed(1).padStart(7)} MB  ${account.name}\n`)
+  }
+}
+
 async function runDemo({ open }) {
   const dir = join(synapseHome(), 'demo')
   const config = loadConfig({ llm: { enabled: false } })
@@ -270,6 +328,8 @@ async function runDemo({ open }) {
   }
   config.configPath = config.paths.configPath
   config.embedding = { ...config.embedding, provider: 'none' }
+  // Made-up facts: no key needed.
+  config.http.token = false
   if (!process.env.BRAIN_HTTP_PORT) config.http.port = 4320
   mkdirSync(dir, { recursive: true })
   const brain = new Brain({ config })
@@ -284,6 +344,56 @@ async function runDemo({ open }) {
   }
   process.stdout.write(`Demo memory map: ${http.url}\nTry asking it something in "Recall", or open Review. Ctrl+C to stop.\n`)
   if (open) openInBrowser(http.url)
+  const stop = () => {
+    http.server.close()
+    brain.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+}
+
+/**
+ * Open the memory map with its key, which the browser then keeps. Uses the
+ * one already running (an agent app's, or the login item's); otherwise runs
+ * it here until Ctrl+C.
+ */
+async function runOpen({ open }) {
+  const { dashboardKey } = await import('./http.js')
+  const config = loadConfig()
+  const key = config.http.token === false ? null : dashboardKey(config.paths.keyPath)
+  const alive = async (url) => {
+    try {
+      const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) })
+      return response.ok
+    } catch {
+      return false
+    }
+  }
+  let url = null
+  try {
+    const runtime = JSON.parse(readFileSync(config.paths.runtimePath, 'utf8'))
+    if (runtime?.url && (await alive(runtime.url))) url = runtime.url
+  } catch {}
+  const standard = `http://${config.http.host}:${config.http.port}`
+  if (!url && (await alive(standard))) url = standard
+  let brain = null
+  let http = null
+  if (!url) {
+    brain = new Brain({ config })
+    http = await startHttpServer({ brain, config })
+    if (!http) {
+      brain.close()
+      throw new Error(`could not open port ${config.http.port}`)
+    }
+    url = http.url
+  }
+  const link = key ? `${url}/?key=${key}` : url
+  process.stdout.write(`Memory map: ${link}\n`)
+  if (key) process.stdout.write('The link holds your key; the browser keeps it, so next time the address alone works.\n')
+  if (open) openInBrowser(link)
+  if (!http) return
+  process.stdout.write('Running here until Ctrl+C (an agent app or `init --dashboard-at-login` keeps it on).\n')
   const stop = () => {
     http.server.close()
     brain.close()

@@ -9,7 +9,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { ROOT, synapseHome } from './config.js'
-import { setupAutostart } from './autostart.js'
+import { setupAutostart, setupDoctorTimer } from './autostart.js'
 
 /** The npm package name, from package.json, so a rename can't leave init behind. */
 export const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name
@@ -148,6 +148,26 @@ export function isSynapseEntry(entry) {
   return args.includes(PACKAGE_NAME) || /(^|[\\/])src[\\/]cli\.js$/.test(args.at(-2) ?? '')
 }
 
+/**
+ * The Synapse entry an app keeps now, as `init` would compare it, or null.
+ * Reading never writes; a file that can't be read gives `{ error }`.
+ */
+export function readEntry(client, name = 'synapse') {
+  try {
+    if (client.kind === 'cli') return client.stateFile ? claudeEntry(client.stateFile, name) : null
+    if (!existsSync(client.file)) return null
+    const text = readFileSync(client.file, 'utf8')
+    if (client.kind === 'toml') {
+      const { existing } = tomlTable(text, name)
+      return existing?.command ? existing : null
+    }
+    const entry = text.trim() ? JSON.parse(text)?.mcpServers?.[name] : null
+    return entry && typeof entry.command === 'string' ? entry : null
+  } catch (error) {
+    return { error: `${client.file} could not be read (${String(error.message).split('\n')[0]})` }
+  }
+}
+
 function setupJson(client, name, base, { dryRun, force }) {
   const server = client.entry ? client.entry(base) : base
   let file = {}
@@ -183,11 +203,40 @@ const tomlString = (value) => JSON.stringify(String(value))
  * Only Synapse's own table is read or written; the rest of the file is kept
  * as it is, comments included.
  */
-function setupToml(client, name, server, { dryRun, force }) {
-  const text = existsSync(client.file) ? readFileSync(client.file, 'utf8') : ''
+/** Synapse's table in a Codex config.toml: where it is, and the entry it holds. */
+function tomlTable(text, name) {
   const lines = text.split(/\r?\n/)
   const header = new RegExp(`^\\s*\\[\\s*mcp_servers\\.(?:${name}|"${name}")\\s*\\]\\s*(#.*)?$`)
   const start = lines.findIndex((line) => header.test(line))
+  if (start === -1) return { lines, start, end: start, existing: null }
+  let end = start + 1
+  while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1
+  const value = (key) => {
+    const line = lines.slice(start + 1, end).find((entry) => new RegExp(`^\\s*${key}\\s*=`).test(entry))
+    try {
+      return line ? JSON.parse(line.slice(line.indexOf('=') + 1).trim()) : undefined
+    } catch {
+      return undefined
+    }
+  }
+  // Only the env table init writes is read back: { KEY = "value", ... }.
+  const envLine = lines.slice(start + 1, end).find((entry) => /^\s*env\s*=/.test(entry))
+  let env
+  if (envLine) {
+    env = {}
+    for (const match of envLine.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*")/g)) {
+      if (match[1] === 'env') continue
+      try {
+        env[match[1]] = JSON.parse(match[2])
+      } catch {}
+    }
+  }
+  return { lines, start, end, existing: { command: value('command'), args: value('args'), ...(env ? { env } : {}) } }
+}
+
+function setupToml(client, name, server, { dryRun, force }) {
+  const text = existsSync(client.file) ? readFileSync(client.file, 'utf8') : ''
+  const { lines, start, end: tableEnd, existing } = tomlTable(text, name)
   const table = [`[mcp_servers.${name}]`, `command = ${tomlString(server.command)}`, `args = [${server.args.map(tomlString).join(', ')}]`]
   if (server.env) table.push(`env = { ${Object.entries(server.env).map(([key, value]) => `${key} = ${tomlString(value)}`).join(', ')} }`)
   let next
@@ -195,29 +244,7 @@ function setupToml(client, name, server, { dryRun, force }) {
   if (start === -1) {
     next = `${text}${text && !text.endsWith('\n') ? '\n' : ''}${text ? '\n' : ''}${table.join('\n')}\n`
   } else {
-    let end = start + 1
-    while (end < lines.length && !/^\s*\[/.test(lines[end])) end += 1
-    const value = (key) => {
-      const line = lines.slice(start + 1, end).find((entry) => new RegExp(`^\\s*${key}\\s*=`).test(entry))
-      try {
-        return line ? JSON.parse(line.slice(line.indexOf('=') + 1).trim()) : undefined
-      } catch {
-        return undefined
-      }
-    }
-    // Only the env table init writes is read back: { KEY = "value", ... }.
-    const envLine = lines.slice(start + 1, end).find((entry) => /^\s*env\s*=/.test(entry))
-    let env
-    if (envLine) {
-      env = {}
-      for (const match of envLine.matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*("(?:[^"\\]|\\.)*")/g)) {
-        if (match[1] === 'env') continue
-        try {
-          env[match[1]] = JSON.parse(match[2])
-        } catch {}
-      }
-    }
-    const existing = { command: value('command'), args: value('args'), ...(env ? { env } : {}) }
+    let end = tableEnd
     if (sameServer(existing, server)) return { status: 'unchanged', detail: client.file }
     if (!force && !isSynapseEntry(existing)) return { status: 'skipped', detail: `"${name}" already points somewhere else in ${client.file}; rerun with --force to replace it` }
     // Keep a blank line that separated this table from the next one.
@@ -338,7 +365,7 @@ export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', '
 export function hookReminder(name = 'synapse', { tools = 'claude-code' } = {}) {
   const lookup = tools === 'claude-code' ? `mcp__${name}__recall or mcp__${name}__search` : `recall (or search) from the ${name} MCP server`
   const store = tools === 'claude-code' ? `mcp__${name}__remember` : 'its remember tool'
-  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call ${store}.`
+  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call ${store}. If the ${name} tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.`
 }
 
 /**
@@ -467,6 +494,22 @@ export function runInit(options = {}) {
         run,
       }),
     })
+    // A server that dies after a Node or system update, with nobody looking,
+    // is found by a check on a timer, which shows on the memory map.
+    results.push({
+      id: 'doctor-timer',
+      name: 'Health check',
+      ...setupDoctorTimer({
+        server,
+        home: options.home ?? homedir(),
+        platform: options.platform ?? process.platform,
+        env: options.env ?? process.env,
+        logDir: options.logDir ?? synapseHome(),
+        uid: options.uid,
+        dryRun,
+        run,
+      }),
+    })
   }
   return { server, results }
 }
@@ -499,6 +542,9 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   if (login?.remove) lines.push(`Memory map: ${dashboard}, started at every login. To stop that: ${login.remove}`)
   else if (!login) lines.push(`Memory map: ${dashboard} (opens while an agent is connected; run \`synapse serve\`, or init with --dashboard-at-login to keep it on)`)
   else lines.push(`Memory map: ${dashboard}`)
+  lines.push('  It is private to your account: open it the first time with `npx synapse-brain open`.')
+  const timer = results.find((result) => result.id === 'doctor-timer')
+  if (timer?.remove) lines.push(`Health check: every six hours, shown on the memory map. To stop it: ${timer.remove}`)
   lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')
   return `${lines.join('\n')}\n`
 }

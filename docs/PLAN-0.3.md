@@ -256,11 +256,13 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 - **A real test on Codex first.** Connect 0.3.0 to Codex and check: the entry `init` writes, whether Codex starts the server in the repository folder (memory per project depends on it; Codex has a `cwd` option, which suggests it may not), and recall and remember from a Codex session. Fix what fails before the rest.
 - **First results (13 December 2026, on a Mac, Codex CLI 0.175.0).** `codex mcp list` sees the server and shows no `cwd`, so memory per project depends on Codex starting it in the repository folder (still to check with `codex exec`). `init --dry-run` says "would add" when it would replace an older entry (bare `npx` instead of the full path): the dry run should say "would replace", as the real run does.
 
-### 9d. Many agents on one memory
+### 9d. Many agents on one memory (done for 0.3.2)
 
 **Problem.** Symphony runs one Codex per issue, in parallel; each starts its own Synapse on the same SQLite file. WAL and a 5-second busy timeout should cope, but it has never been tested under that load.
 
 **Design.** A test with 10 processes remembering and recalling at once: no lost writes, no "database is locked" errors reaching the agent, recall times stay reasonable. Fix what it shows.
+
+**Results (15 December 2026, `scripts/many-agents.mjs`).** It found two errors that reached the agent: "database is locked" at start-up (WAL was set before the busy timeout) and "UNIQUE constraint failed" when two processes linked the same facts at once. Both fixed. Then: no lost writes in ten runs of 10 processes × 30 facts and three of 20 × 50; recall median 15 ms with 10 writers, about 100 ms with 20 (each process reloads after the others' writes). Found on the way: in keyword mode "service 0-1 of agent 0" and "service 1-0 of agent 1" have the same words and merge as one question. Word order (and numbers) should count; see 7e.
 
 ### 9e. Symphony as the test bench for item 8b
 
@@ -330,7 +332,7 @@ B is the likely one: the agent words the move differently and forgets `replaces`
 
 A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0.3.1: memory files readable by their owner only, a 400 instead of a 500 for a malformed path, numbers that aren't numbers, the secret guard's Spanish false positives and Azure keys, a useless comparison. Left for later:
 
-### 11a. A local token for the memory map
+### 11a. A local token for the memory map (done for 0.3.2)
 
 **Problem.** The local API has no login. Programs of the same account can read `synapse.db` directly, so a token doesn't help there; it helps on a computer shared with other accounts, which can reach `127.0.0.1:4319`.
 
@@ -338,7 +340,7 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Tests.** Without the token, the API answers 401; with it, as today. The page opened by `synapse open` works.
 
-### 11b. A cap on accounts in the online mode
+### 11b. A cap on accounts in the online mode (done for 0.3.2)
 
 **Problem.** Sign-up allows 10 memories per hour per address and has no total cap, so a public server's disk can fill.
 
@@ -352,6 +354,18 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Design.** Move recall, remember, rules and dream into their own modules that take the brain, as `context.js` already does, with no change in behaviour. The tests are the safety net; ABCD must give the same numbers.
 
+## 12. A server that never starts is loud (15 December 2026, issue #24; done for 0.3.2)
+
+**Problem.** Reported on Reddit by u/QuanTradin: when the server never starts, nothing tells the user. The agent app shows it as failed (Claude Code in `/mcp`), or the agent quietly works without memory. launchd failures only go to `dashboard.log`. The usual cause is a Node or OS update that moves `node` or `npx` behind an entry `init` wrote earlier; the launchd PATH fix in 0.3.0 only helps entries written since.
+
+**Design, in this order** (doctor first, as suggested: the hook only speaks inside an app that already loaded the server):
+
+1. `synapse doctor`: for each entry `init` wrote (Claude Code, Codex, Cursor, Claude Desktop, Kiro, the login plist), check that the command exists and that the server answers an MCP `initialize` within a few seconds. One line per app, and the command that fixes it (usually `init` again).
+2. A check on a timer, set up by `init --dashboard-at-login` (launchd on macOS, the Startup folder or a scheduled task on Windows, systemd user timer on Linux). Its result shows on the memory map as a banner, like the keyword banner. When `node` or `npx` itself is gone, a Node check can't run, so the timer starts with a shell check that shows a system notification.
+3. The hook reminder also tells the agent to say plainly when the Synapse tools are missing.
+
+**Tests.** Doctor on a fake home with a good entry, a missing command and a server that exits at once. The hook text stays safe to quote.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
@@ -364,7 +378,7 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
    5. Global rules in Codex's and Kiro's files too, and the Codex hook in `init` (9c).
    6. Dream never deletes without history (7b), keyword mode visible on the main page (7c), and the wording of what "doesn't make things up" covers (7d).
    7. A security scan with codex-security (9l), before the release. The small fixes from the outside code review (item 11) are in.
-4. **0.3.2:** a local token for the memory map (11a) and a cap on online accounts (11b); many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
+4. **0.3.2:** `synapse doctor` and the check on a timer, then the hook line (item 12); a local token for the memory map (11a) and a cap on online accounts (11b); many agents on one memory (9d), the Synapse skill and the Codex plugin (9f, 9g), the Agents SDK example in JavaScript (9h, 9m), and the message (9i).
 5. **0.3.x, measure:** the personal-memory benchmark in English and Spanish (7a), then Spanish in keyword mode (7e). Before any threshold change.
 6. **0.3.x, measure:** the loop and parallel-agent experiments (item 8), with Symphony as the bench for 8b (9e). They decide whether the next launch talks about agents that work alone. The Cookbook guide (9h) follows them.
 7. **0.3.x:** trust that grows (item 4), then the recall hook (item 3), opt-in, made the default only if the measurement supports it. Codex can call an MCP tool from a hook, which may make item 3 simpler there.

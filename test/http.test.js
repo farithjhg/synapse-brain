@@ -1,7 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { Brain } from '../src/brain.js'
-import { startHttpServer } from '../src/http.js'
+import { dashboardKey, startHttpServer } from '../src/http.js'
 import { tempDir, testBrain } from './helpers.js'
 
 test('dashboard and REST API', async () => {
@@ -168,4 +170,84 @@ test('a malformed escape in the path is a bad request, not a server error', asyn
     await new Promise((resolve) => http.server.close(resolve))
     brain.close()
   }
+})
+
+test('http: the memory map asks for the key; a link with it sets a cookie', async () => {
+  const dir = tempDir()
+  const { brain, config } = testBrain(dir, { http: { token: true } })
+  const http = await startHttpServer({ brain, config })
+  const second = await startHttpServer({ brain, config })
+  try {
+    const key = readFileSync(join(dir, 'dashboard.key'), 'utf8').trim()
+    assert.ok(key.length >= 32)
+    if (process.platform !== 'win32') assert.equal(statSync(join(dir, 'dashboard.key')).mode & 0o777, 0o600)
+
+    const page = await fetch(`${http.url}/`)
+    assert.equal(page.status, 401)
+    assert.match(await page.text(), /npx synapse-brain open/)
+    const api = await fetch(`${http.url}/api/stats`)
+    assert.equal(api.status, 401)
+    assert.equal((await api.json()).locked, true)
+    assert.equal((await fetch(`${http.url}/api/health`)).status, 200, 'doctor checks health without the key')
+    assert.equal((await fetch(`${http.url}/app.js`)).status, 200, 'the page code holds no memory')
+    assert.equal((await fetch(`${http.url}/?key=wrong`, { redirect: 'manual' })).status, 401)
+    const post = await fetch(`${http.url}/api/remember`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ question: 'q?', answer: 'a' }) })
+    assert.equal(post.status, 401)
+
+    const link = await fetch(`${http.url}/settings?key=${key}&tab=a`, { redirect: 'manual' })
+    assert.equal(link.status, 303)
+    assert.equal(link.headers.get('location'), '/settings?tab=a')
+    const cookie = link.headers.get('set-cookie')
+    assert.match(cookie, /^synapse_key=[\w-]+; Path=\/; HttpOnly; SameSite=Strict; Max-Age=\d+$/)
+    const withCookie = await fetch(`${http.url}/api/stats`, { headers: { cookie: cookie.split(';')[0] } })
+    assert.equal(withCookie.status, 200)
+    assert.equal((await fetch(`${http.url}/`, { headers: { cookie: cookie.split(';')[0] } })).status, 200)
+    assert.equal((await fetch(`${http.url}/api/stats`, { headers: { 'x-synapse-key': key } })).status, 200)
+    // Every Synapse process of this account uses the same key.
+    assert.equal((await fetch(`${second.url}/api/stats`, { headers: { cookie: cookie.split(';')[0] } })).status, 200)
+  } finally {
+    await new Promise((resolve) => http.server.close(resolve))
+    await new Promise((resolve) => second.server.close(resolve))
+    brain.close()
+  }
+})
+
+test('http: the memory map shows the last doctor report', async () => {
+  const dir = tempDir()
+  const { brain, config } = testBrain(dir)
+  writeFileSync(join(dir, 'doctor.json'), JSON.stringify({ checkedAt: '2026-12-15T10:00:00.000Z', results: [{ name: 'Cursor', status: 'fail', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }] }))
+  const http = await startHttpServer({ brain, config })
+  try {
+    const stats = await (await fetch(`${http.url}/api/stats`)).json()
+    assert.deepEqual(stats.health.problems, [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }])
+  } finally {
+    await new Promise((resolve) => http.server.close(resolve))
+    brain.close()
+  }
+})
+
+test('dashboardKey makes one long key and keeps it', () => {
+  const file = join(tempDir(), 'dashboard.key')
+  const first = dashboardKey(file)
+  assert.ok(first.length >= 32)
+  assert.equal(readFileSync(file, 'utf8').trim(), first)
+  assert.equal(dashboardKey(file), first)
+})
+
+test('dashboardKey never uses an empty or short key file', () => {
+  for (const content of ['', '\n', 'short']) {
+    const file = join(tempDir(), 'dashboard.key')
+    writeFileSync(file, content)
+    const key = dashboardKey(file)
+    assert.ok(key.length >= 32, `content ${JSON.stringify(content)} gave a short key`)
+    assert.equal(readFileSync(file, 'utf8').trim(), key)
+  }
+})
+
+test('dashboardKey leaves no temp files behind and every caller gets the same key', () => {
+  const dir = tempDir()
+  const file = join(dir, 'dashboard.key')
+  const keys = new Set(Array.from({ length: 20 }, () => dashboardKey(file)))
+  assert.equal(keys.size, 1)
+  assert.deepEqual(readdirSync(dir), ['dashboard.key'])
 })
