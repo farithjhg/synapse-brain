@@ -99,6 +99,8 @@ test('MCP handshake, tool list and tool calls over stdio', async () => {
   const recalled = payload(recall)
   assert.equal(recalled.known, true)
   assert.equal(recalled.answer, 'It proves the bridge works.')
+  // Same data in structuredContent, for clients that read only that field.
+  assert.deepEqual(recall.result.structuredContent, recalled)
 
   const stats = payload(await server.request('tools/call', { name: 'stats', arguments: {} }))
   assert.equal(stats.counts.neurons, 1)
@@ -109,6 +111,7 @@ test('MCP handshake, tool list and tool calls over stdio', async () => {
   })
   assert.equal(missing.result.isError, true)
   assert.match(missing.result.content[0].text, /question/)
+  assert.equal(missing.result.structuredContent, undefined)
 
   await server.close()
 })
