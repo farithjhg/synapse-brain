@@ -1324,7 +1324,16 @@ export class Brain {
    * neuron: the answer and aliases update, strength is potentiated, and the
    * neuron keeps its history. New facts synapse to their nearest neighbours.
    */
+  /**
+   * All of a fact's writes in one transaction: one lock instead of many, so
+   * parallel agents on one memory wait for each other less, and a failure
+   * halfway stores nothing.
+   */
   remember(input) {
+    return this.store.transaction(() => this._rememberNow(input))
+  }
+
+  _rememberNow(input) {
     this._syncConfig()
     // Resolve what this fact replaces before storing it, so a typo in
     // `replaces` stores nothing.
@@ -1972,6 +1981,10 @@ export class Brain {
 
   _reinforce(activated, now) {
     if (activated.length === 0) return
+    this.store.transaction(() => this._reinforceNow(activated, now))
+  }
+
+  _reinforceNow(activated, now) {
     for (let index = 0; index < activated.length; index += 1) {
       const { neuron, score } = activated[index]
       const strength = clamp(neuron.strength + (0.07 + 0.05 * score) * (1 - neuron.strength))
