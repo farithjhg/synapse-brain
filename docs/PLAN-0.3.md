@@ -256,11 +256,13 @@ Read after 0.3.0 shipped: Anthropic's "Building always-on agents" (13 Nov 2026),
 - **A real test on Codex first.** Connect 0.3.0 to Codex and check: the entry `init` writes, whether Codex starts the server in the repository folder (memory per project depends on it; Codex has a `cwd` option, which suggests it may not), and recall and remember from a Codex session. Fix what fails before the rest.
 - **First results (13 December 2026, on a Mac, Codex CLI 0.175.0).** `codex mcp list` sees the server and shows no `cwd`, so memory per project depends on Codex starting it in the repository folder (still to check with `codex exec`). `init --dry-run` says "would add" when it would replace an older entry (bare `npx` instead of the full path): the dry run should say "would replace", as the real run does.
 
-### 9d. Many agents on one memory
+### 9d. Many agents on one memory (done for 0.3.2)
 
 **Problem.** Symphony runs one Codex per issue, in parallel; each starts its own Synapse on the same SQLite file. WAL and a 5-second busy timeout should cope, but it has never been tested under that load.
 
 **Design.** A test with 10 processes remembering and recalling at once: no lost writes, no "database is locked" errors reaching the agent, recall times stay reasonable. Fix what it shows.
+
+**Results (15 December 2026, `scripts/many-agents.mjs`).** It found two errors that reached the agent: "database is locked" at start-up (WAL was set before the busy timeout) and "UNIQUE constraint failed" when two processes linked the same facts at once. Both fixed. Then: no lost writes in ten runs of 10 processes × 30 facts and three of 20 × 50; recall median 15 ms with 10 writers, about 100 ms with 20 (each process reloads after the others' writes). Found on the way: in keyword mode "service 0-1 of agent 0" and "service 1-0 of agent 1" have the same words and merge as one question. Word order (and numbers) should count; see 7e.
 
 ### 9e. Symphony as the test bench for item 8b
 

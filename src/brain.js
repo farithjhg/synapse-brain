@@ -1938,7 +1938,7 @@ export class Brain {
     return links
   }
 
-  _link(fromId, toId, relation, weight, now) {
+  _link(fromId, toId, relation, weight, now, retried = false) {
     if (!fromId || !toId || fromId === toId) return null
     const existing = this.store.getSynapse(fromId, toId, relation)
     const nextWeight = clamp(weight)
@@ -1957,7 +1957,15 @@ export class Brain {
       createdAt: now,
       updatedAt: now,
     }
-    this.store.insertSynapse(synapse)
+    try {
+      this.store.insertSynapse(synapse)
+    } catch (error) {
+      // Another Synapse process on this memory (each app and parallel agent
+      // starts its own) made the same link between our read and this write:
+      // strengthen theirs instead.
+      if (retried || !/UNIQUE constraint failed: synapses/.test(String(error?.message))) throw error
+      return this._link(fromId, toId, relation, weight, now, true)
+    }
     this.invalidate({ synapse })
     return synapse
   }

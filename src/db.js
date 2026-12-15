@@ -280,10 +280,13 @@ export class Store {
     if (path !== ':memory:' && !existsSync(path)) closeSync(openSync(path, 'a', 0o600))
     ownerOnly(path)
     this.db = new DatabaseSync(path)
+    // First: every app and parallel agent starts its own Synapse on this file,
+    // and switching to WAL or creating the schema while another one writes
+    // must wait for it, not fail with "database is locked".
+    this.db.exec('PRAGMA busy_timeout = 5000;')
     this.db.exec('PRAGMA journal_mode = WAL;')
     this.db.exec('PRAGMA synchronous = NORMAL;')
     this.db.exec('PRAGMA foreign_keys = ON;')
-    this.db.exec('PRAGMA busy_timeout = 5000;')
     this.db.exec(SCHEMA)
     this._migrate()
     this.statements = {
