@@ -13,7 +13,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, isAbsolute, join } from 'node:path'
 import { knownClients, readEntry } from './init.js'
 import { readAutostart } from './autostart.js'
 
@@ -111,12 +111,12 @@ export function probeServer(entry, { timeout = 30000, env = process.env, cwd = h
  */
 function prepare(entry, { id, platform, env, exists }) {
   const merged = { ...env, ...(entry.env ?? {}) }
+  const absolute = entry.command.includes('/') || isAbsolute(entry.command)
+  if (absolute && !exists(entry.command)) return { problem: `${entry.command} is missing (a Node update may have moved it)` }
+  // Windows apps get the system PATH, so a bare command is found by starting it.
   if (platform === 'win32') return { env: merged }
   const path = entry.env?.PATH ?? (FROM_TERMINAL.has(id) ? env.PATH : DESKTOP_PATH)
-  if (entry.command.includes('/')) {
-    if (!exists(entry.command)) return { problem: `${entry.command} is missing (a Node update may have moved it)` }
-    return { env: { ...merged, PATH: path ?? DESKTOP_PATH } }
-  }
+  if (absolute) return { env: { ...merged, PATH: path ?? DESKTOP_PATH } }
   if (!findOnPath(entry.command, path, exists)) {
     if (findOnPath(entry.command, env.PATH, exists)) {
       return { problem: `\`${entry.command}\` is on your terminal's PATH, but apps opened from the Dock or a menu don't get that PATH, so they can't start Synapse` }

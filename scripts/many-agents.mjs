@@ -11,16 +11,18 @@ import { spawn } from 'node:child_process'
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
+/** A module of this checkout, as import() takes it on every system (Windows paths aren't URLs). */
+const source = (name) => pathToFileURL(join(ROOT, 'src', name)).href
 
 /** A word only this fact uses, so no two facts look alike (keyword mode ignores word order). */
 const word = (index, n) => `zeta${index}q${n}`
 
 async function worker(index, count) {
-  const { loadConfig } = await import(join(ROOT, 'src', 'config.js'))
-  const { Brain } = await import(join(ROOT, 'src', 'brain.js'))
+  const { loadConfig } = await import(source('config.js'))
+  const { Brain } = await import(source('brain.js'))
   const config = loadConfig({ llm: { enabled: false }, embedding: { provider: 'none' } })
   const brain = new Brain({ config })
   const errors = []
@@ -73,8 +75,8 @@ async function main() {
       }),
     ),
   )
-  const { loadConfig } = await import(join(ROOT, 'src', 'config.js'))
-  const { Brain } = await import(join(ROOT, 'src', 'brain.js'))
+  const { loadConfig } = await import(source('config.js'))
+  const { Brain } = await import(source('brain.js'))
   process.env.BRAIN_CONFIG = env.BRAIN_CONFIG
   process.env.BRAIN_DATA_DIR = env.BRAIN_DATA_DIR
   const brain = new Brain({ config: loadConfig({ llm: { enabled: false }, embedding: { provider: 'none' } }) })

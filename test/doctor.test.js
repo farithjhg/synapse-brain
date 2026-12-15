@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { chmodSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { ROOT } from '../src/config.js'
 import { formatDoctor, notificationText, notify, readHealth, runDoctor, saveReport } from '../src/doctor.js'
 import { doctorScript, doctorTimerPlan, readAutostart, setupAutostart } from '../src/autostart.js'
@@ -17,11 +17,15 @@ function writeEntry(file, entry) {
 
 test('doctor: starts each entry and says which apps can\'t start Synapse, and why', async () => {
   const home = tempDir()
+  // macOS and Linux behave alike here; Windows apps get the system PATH.
+  const platform = process.platform === 'win32' ? 'win32' : 'linux'
   const bin = join(home, 'terminal-bin')
   mkdirSync(bin)
   writeFileSync(join(bin, 'mytool'), '#!/bin/sh\n')
   chmodSync(join(bin, 'mytool'), 0o755)
-  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' }
+  const dies = join(home, 'dies.js')
+  writeFileSync(dies, 'console.error("boom: no sqlite"); process.exit(3)\n')
+  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' }
   // A real server, started the way init writes a checkout's entry.
   writeEntry(join(home, '.cursor', 'mcp.json'), { command: process.execPath, args: [cli, 'mcp'] })
   // A Node that a Homebrew or nvm update removed.
@@ -29,16 +33,17 @@ test('doctor: starts each entry and says which apps can\'t start Synapse, and wh
   // A bare command that only the terminal's PATH has: apps from the Dock don't get it.
   writeEntry(join(home, '.kiro', 'settings', 'mcp.json'), { command: 'mytool', args: ['mcp'] })
   // A server that dies before answering.
-  writeEntry(join(home, '.copilot', 'mcp-config.json'), { type: 'stdio', command: process.execPath, args: ['-e', 'console.error("boom: no sqlite"); process.exit(3)', 'mcp'] })
+  writeEntry(join(home, '.copilot', 'mcp-config.json'), { type: 'stdio', command: process.execPath, args: [dies, 'mcp'] })
 
-  const report = await runDoctor({ home, platform: 'linux', env, timeout: 20000 })
+  const report = await runDoctor({ home, platform, env, timeout: 20000 })
   const byId = Object.fromEntries(report.results.map((result) => [result.id, result]))
   assert.equal(byId.cursor.status, 'ok', byId.cursor.detail)
   assert.match(byId.cursor.detail, /^starts \(version \d+\.\d+\.\d+/)
   assert.equal(byId.windsurf.status, 'fail')
   assert.match(byId.windsurf.detail, /\/opt\/old-node\/bin\/npx is missing/)
   assert.equal(byId.kiro.status, 'fail')
-  assert.match(byId.kiro.detail, /terminal's PATH, but apps opened from the Dock/)
+  if (platform === 'win32') assert.match(byId.kiro.detail, /Synapse doesn't start: it stopped/, 'the shell finds no such program')
+  else assert.match(byId.kiro.detail, /terminal's PATH, but apps opened from the Dock/)
   assert.equal(byId.copilot.status, 'fail')
   assert.match(byId.copilot.detail, /stopped \(code 3\) before answering: boom: no sqlite/)
   assert.equal(byId['claude-desktop'], undefined, 'apps without an entry are not listed')
@@ -53,7 +58,7 @@ test('doctor: starts each entry and says which apps can\'t start Synapse, and wh
 
 test('doctor: identical entries start once; nothing set up says so', async () => {
   const home = tempDir()
-  const entry = { command: '/usr/bin/env', args: ['synapse', 'mcp'] }
+  const entry = { command: process.execPath, args: ['synapse', 'mcp'] }
   writeEntry(join(home, '.cursor', 'mcp.json'), entry)
   writeEntry(join(home, '.codeium', 'windsurf', 'mcp_config.json'), entry)
   let starts = 0
@@ -61,7 +66,7 @@ test('doctor: identical entries start once; nothing set up says so', async () =>
     starts += 1
     return { ok: true, version: '9.9.9', ms: 10 }
   }
-  const report = await runDoctor({ home, platform: 'linux', env: { PATH: '/usr/bin' }, probe })
+  const report = await runDoctor({ home, platform: process.platform, env: { PATH: '/usr/bin' }, probe })
   assert.equal(starts, 1)
   assert.deepEqual(report.results.map((result) => result.status), ['ok', 'ok'])
   assert.equal(notificationText(report), null)
