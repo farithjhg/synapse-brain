@@ -138,6 +138,8 @@ export function loadConfig(overrides = {}) {
     runtimePath: join(dataDir, 'runtime.json'),
     configPath,
     webDir: join(ROOT, 'web'),
+    // The last `synapse doctor` report, shown on the memory map.
+    doctorPath: join(home, 'doctor.json'),
   }
   config.configPath = configPath
   return config

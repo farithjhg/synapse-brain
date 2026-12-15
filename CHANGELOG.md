@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **A server that never starts is loud** ([#24](https://github.com/farithjhg/synapse-brain/issues/24), reported by u/QuanTradin). A Node or system update can move `node` or `npx` behind an entry `init` wrote, and the app then quietly works without memory; Claude Code shows it only in `/mcp`, launchd only in `dashboard.log`.
+  - `synapse doctor` reads the entry each app has, checks its command is on the PATH that app gets (apps opened from the Dock or a menu don't get the terminal's), starts it and waits for an MCP answer. One line per app, and the command that fixes it. It also checks the memory map started at login, with the last line of its log.
+  - `init --dashboard-at-login` also runs it every six hours (launchd on macOS, a systemd user timer on Linux). A problem shows as a banner on the memory map, and as a system notification. The timer checks for Node with a shell line first, so a Node that is gone is still reported.
+  - The Claude Code and Codex reminder tells the agent to say plainly when the Synapse tools are missing, instead of working without memory.
+
 ## 0.3.1
 
 - **Logo and icons.** The memory map, settings and online pages have a logo, favicon, Apple touch icon and app icons, and a web manifest so the online mode can be added to a home screen. Both servers serve them; the favicon used to be an empty response. The README shows the logo, also on npm.

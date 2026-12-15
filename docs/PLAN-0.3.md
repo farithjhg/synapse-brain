@@ -352,7 +352,7 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Design.** Move recall, remember, rules and dream into their own modules that take the brain, as `context.js` already does, with no change in behaviour. The tests are the safety net; ABCD must give the same numbers.
 
-## 12. A server that never starts is loud (15 December 2026, issue #24)
+## 12. A server that never starts is loud (15 December 2026, issue #24; done for 0.3.2)
 
 **Problem.** Reported on Reddit by u/QuanTradin: when the server never starts, nothing tells the user. The agent app shows it as failed (Claude Code in `/mcp`), or the agent quietly works without memory. launchd failures only go to `dashboard.log`. The usual cause is a Node or OS update that moves `node` or `npx` behind an entry `init` wrote earlier; the launchd PATH fix in 0.3.0 only helps entries written since.
 

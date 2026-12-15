@@ -47,6 +47,8 @@ On macOS and Linux, `init` saves the full path to `npx` and a `PATH` with Node's
 
 Synapse runs while an agent app has it open, and the memory map at http://127.0.0.1:4319 runs with it. To keep the map available from login, run `init --dashboard-at-login`. It adds a launchd agent on macOS, a systemd user service on Linux, or a Startup item on Windows, each running `synapse serve`. `init` prints the command that removes it.
 
+**If Synapse stops starting.** A Node or system update can move `node` or `npx`, and an app then quietly works without memory. `synapse doctor` starts Synapse the way each app does and says which can't, and why. With `--dashboard-at-login` it also runs every six hours (macOS, Linux): a problem shows on the memory map, and as a system notification when Node itself is gone. The Claude Code and Codex reminder tells the agent to say so when the Synapse tools are missing.
+
 Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
@@ -136,6 +138,7 @@ The server also tells agents what's worth storing: preferences, decisions, conve
 synapse init [--client cursor] [--dry-run] [--force] [--no-claude-md] [--no-hook] [--dashboard-at-login]   # set up local agent apps
 synapse demo                                           # demo memory map
 synapse serve                                          # local memory map only
+synapse doctor                                         # check that every app can still start Synapse
 synapse cloud                                          # online multi-user server
 synapse remember "Where are the runbooks?" "infra repo, runbooks/"
 synapse recall "where are the runbooks"

@@ -1,6 +1,7 @@
 import { createServer } from 'node:http'
 import { readFile, writeFile } from 'node:fs/promises'
 import { extname, join, normalize, resolve, sep } from 'node:path'
+import { readHealth } from './doctor.js'
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -127,6 +128,8 @@ export async function handleApi(request, response, { brain, config, url, pathnam
     if (online) {
       delete stats.brain.dbPath
       delete stats.brain.dashboardUrl
+    } else if (config.paths?.doctorPath) {
+      stats.health = readHealth(config.paths.doctorPath)
     }
     json(response, 200, stats)
     return true

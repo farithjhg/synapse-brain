@@ -37,7 +37,12 @@ Usage:
       --force                   replace an existing "synapse" entry that points elsewhere
       --no-claude-md            don't add the memory note (CLAUDE.md, Copilot, Codex, Kiro)
       --no-hook                 don't add the hook (Claude Code, Codex) that reminds the agent to use memory with every prompt
-      --dashboard-at-login      also start the memory map (synapse serve) every time you log in
+      --dashboard-at-login      also start the memory map (synapse serve) every time you log in,
+                                and check every six hours that Synapse still starts (macOS, Linux)
+  synapse doctor                Check that every app set up can still start Synapse
+      --notify                  show a system notification when one can't
+      --quiet                   print only problems
+      --json                    print the report as JSON
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
@@ -77,6 +82,9 @@ async function main() {
       'no-claude-md': { type: 'boolean' },
       'no-hook': { type: 'boolean' },
       'dashboard-at-login': { type: 'boolean' },
+      notify: { type: 'boolean' },
+      quiet: { type: 'boolean' },
+      json: { type: 'boolean' },
     },
   })
   const command = positionals[0] ?? 'mcp'
@@ -94,6 +102,18 @@ async function main() {
     const outcome = runInit({ only: flags.client ?? [], all: Boolean(flags.all), dryRun, force: Boolean(flags.force), claudeMd: !flags['no-claude-md'], hook: !flags['no-hook'], dashboardAtLogin: Boolean(flags['dashboard-at-login']) })
     process.stdout.write(formatInit(outcome, { dryRun }))
     if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
+    return
+  }
+  if (command === 'doctor') {
+    const { formatDoctor, notificationText, notify, runDoctor, saveReport } = await import('./doctor.js')
+    const report = await runDoctor({ logDir: synapseHome() })
+    try {
+      saveReport(report, join(synapseHome(), 'doctor.json'))
+    } catch {}
+    process.stdout.write(flags.json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctor(report, { quiet: Boolean(flags.quiet) }))
+    const text = notificationText(report)
+    if (text && flags.notify) notify(text)
+    if (text) process.exitCode = 1
     return
   }
   if (command === 'cloud') {

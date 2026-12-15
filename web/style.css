@@ -369,6 +369,17 @@ body {
   line-height: 1.45;
 }
 
+.mode-banner.health {
+  border-color: rgba(248, 113, 113, 0.4);
+  background: rgba(248, 113, 113, 0.08);
+  color: var(--rose);
+}
+
+.mode-banner code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
 .mode-banner[hidden] {
   display: none;
 }

@@ -1,0 +1,162 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { chmodSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { ROOT } from '../src/config.js'
+import { formatDoctor, notificationText, notify, readHealth, runDoctor, saveReport } from '../src/doctor.js'
+import { doctorScript, doctorTimerPlan, readAutostart, setupAutostart } from '../src/autostart.js'
+import { formatInit, hookReminder, runInit } from '../src/init.js'
+import { tempDir } from './helpers.js'
+
+const cli = join(ROOT, 'src', 'cli.js')
+
+function writeEntry(file, entry) {
+  mkdirSync(join(file, '..'), { recursive: true })
+  writeFileSync(file, JSON.stringify({ mcpServers: { synapse: entry } }))
+}
+
+test('doctor: starts each entry and says which apps can\'t start Synapse, and why', async () => {
+  const home = tempDir()
+  const bin = join(home, 'terminal-bin')
+  mkdirSync(bin)
+  writeFileSync(join(bin, 'mytool'), '#!/bin/sh\n')
+  chmodSync(join(bin, 'mytool'), 0o755)
+  const env = { ...process.env, PATH: `${bin}:${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' }
+  // A real server, started the way init writes a checkout's entry.
+  writeEntry(join(home, '.cursor', 'mcp.json'), { command: process.execPath, args: [cli, 'mcp'] })
+  // A Node that a Homebrew or nvm update removed.
+  writeEntry(join(home, '.codeium', 'windsurf', 'mcp_config.json'), { command: '/opt/old-node/bin/npx', args: ['-y', 'synapse-brain', 'mcp'] })
+  // A bare command that only the terminal's PATH has: apps from the Dock don't get it.
+  writeEntry(join(home, '.kiro', 'settings', 'mcp.json'), { command: 'mytool', args: ['mcp'] })
+  // A server that dies before answering.
+  writeEntry(join(home, '.copilot', 'mcp-config.json'), { type: 'stdio', command: process.execPath, args: ['-e', 'console.error("boom: no sqlite"); process.exit(3)', 'mcp'] })
+
+  const report = await runDoctor({ home, platform: 'linux', env, timeout: 20000 })
+  const byId = Object.fromEntries(report.results.map((result) => [result.id, result]))
+  assert.equal(byId.cursor.status, 'ok', byId.cursor.detail)
+  assert.match(byId.cursor.detail, /^starts \(version \d+\.\d+\.\d+/)
+  assert.equal(byId.windsurf.status, 'fail')
+  assert.match(byId.windsurf.detail, /\/opt\/old-node\/bin\/npx is missing/)
+  assert.equal(byId.kiro.status, 'fail')
+  assert.match(byId.kiro.detail, /terminal's PATH, but apps opened from the Dock/)
+  assert.equal(byId.copilot.status, 'fail')
+  assert.match(byId.copilot.detail, /stopped \(code 3\) before answering: boom: no sqlite/)
+  assert.equal(byId['claude-desktop'], undefined, 'apps without an entry are not listed')
+
+  const text = formatDoctor(report)
+  assert.match(text, /✓ Cursor/)
+  assert.match(text, /✗ Windsurf/)
+  assert.match(text, /Fix: run npx synapse-brain@latest init, then restart those apps\./)
+  assert.doesNotMatch(formatDoctor(report, { quiet: true }), /Cursor/)
+  assert.equal(notificationText(report), 'Synapse doesn\'t start in Windsurf, GitHub Copilot and Kiro. Run "npx synapse-brain doctor" to see why.')
+})
+
+test('doctor: identical entries start once; nothing set up says so', async () => {
+  const home = tempDir()
+  const entry = { command: '/usr/bin/env', args: ['synapse', 'mcp'] }
+  writeEntry(join(home, '.cursor', 'mcp.json'), entry)
+  writeEntry(join(home, '.codeium', 'windsurf', 'mcp_config.json'), entry)
+  let starts = 0
+  const probe = async () => {
+    starts += 1
+    return { ok: true, version: '9.9.9', ms: 10 }
+  }
+  const report = await runDoctor({ home, platform: 'linux', env: { PATH: '/usr/bin' }, probe })
+  assert.equal(starts, 1)
+  assert.deepEqual(report.results.map((result) => result.status), ['ok', 'ok'])
+  assert.equal(notificationText(report), null)
+  assert.match(formatDoctor(report), /All good\./)
+  assert.match(formatDoctor(await runDoctor({ home: tempDir(), platform: 'linux', env: {} })), /not set up in any app yet/)
+})
+
+test('doctor: the memory map at login, alive or with its log', async () => {
+  const home = tempDir()
+  const logDir = join(home, '.synapse')
+  const server = { command: process.execPath, args: [cli, 'mcp'] }
+  setupAutostart({ server, home, platform: 'linux', env: {}, logDir, run: () => 'ok' })
+  const read = readAutostart({ home, platform: 'linux', env: {}, logDir })
+  assert.equal(read.command, process.execPath)
+  assert.deepEqual(read.args, [cli, 'serve'])
+
+  mkdirSync(logDir, { recursive: true })
+  writeFileSync(join(logDir, 'dashboard.log'), 'starting\nError: Cannot find module node:sqlite\n')
+  const down = await runDoctor({ home, platform: 'linux', env: {}, logDir, fetchOk: async () => false })
+  assert.equal(down.results[0].id, 'dashboard-login')
+  assert.match(down.results[0].detail, /not answering at http:\/\/127\.0\.0\.1:4319; its log says: Error: Cannot find module node:sqlite/)
+  assert.equal(down.results[0].fix, 'npx synapse-brain@latest init --dashboard-at-login')
+  const up = await runDoctor({ home, platform: 'linux', env: {}, logDir, fetchOk: async () => true })
+  assert.equal(up.results[0].status, 'ok')
+
+  const mac = tempDir()
+  const macServer = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin' } }
+  setupAutostart({ server: macServer, home: mac, platform: 'darwin', env: {}, logDir: mac, uid: 501, run: () => 'ok' })
+  assert.deepEqual(readAutostart({ home: mac, platform: 'darwin', env: {}, logDir: mac }), {
+    file: join(mac, 'Library', 'LaunchAgents', 'io.github.farithjhg.synapse-dashboard.plist'),
+    command: '/opt/homebrew/bin/npx',
+    args: ['-y', 'synapse-brain', 'serve'],
+    env: { PATH: '/opt/homebrew/bin:/usr/bin' },
+  })
+  const gone = await runDoctor({ home: mac, platform: 'darwin', env: {}, logDir: mac, fetchOk: async () => true })
+  assert.match(gone.results[0].detail, /\/opt\/homebrew\/bin\/npx is missing/)
+})
+
+test('doctor: the report is kept owner-only and shown on the memory map until a week old', () => {
+  const file = join(tempDir(), 'doctor.json')
+  const failing = { checkedAt: '2026-12-15T10:00:00.000Z', results: [{ id: 'cursor', name: 'Cursor', status: 'fail', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }, { id: 'codex', name: 'Codex', status: 'ok', detail: 'starts' }] }
+  saveReport(failing, file)
+  if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.deepEqual(readHealth(file), { checkedAt: failing.checkedAt, problems: [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }] })
+  const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000
+  utimesSync(file, old, old)
+  assert.equal(readHealth(file), null)
+  saveReport({ checkedAt: failing.checkedAt, results: [failing.results[1]] }, file)
+  assert.equal(readHealth(file), null, 'all well: no banner')
+  assert.equal(readHealth(join(tempDir(), 'missing.json')), null)
+})
+
+test('doctor: the timer checks for Node without Node, then runs doctor', () => {
+  const server = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin' } }
+  const script = doctorScript(server, { platform: 'darwin' })
+  assert.match(script, /^if \[ -x '\/opt\/homebrew\/bin\/npx' \]; then PATH='\/opt\/homebrew\/bin:\/usr\/bin' '\/opt\/homebrew\/bin\/npx' '-y' 'synapse-brain' 'doctor' '--notify' '--quiet'; code=\$\?; else code=127; fi; if \[ "\$code" -gt 1 \]; then osascript /)
+  assert.match(script, /display notification \(item 1 of argv\)/)
+
+  const mac = doctorTimerPlan({ server, home: '/Users/a', platform: 'darwin', env: {}, logDir: '/Users/a/.synapse', uid: 501 })
+  assert.match(mac.files[0].content, /<key>StartInterval<\/key><integer>21600<\/integer>/)
+  assert.match(mac.files[0].content, /<string>\/bin\/sh<\/string>/)
+  const linux = doctorTimerPlan({ server, home: '/home/a', platform: 'linux', env: {}, logDir: '/home/a/.synapse' })
+  assert.match(linux.files[0].content, /ExecStart=\/bin\/sh -c "if .*code=\$\$\?/, 'systemd must not expand $')
+  assert.match(linux.files[1].content, /OnUnitActiveSec=6h/)
+  assert.equal(doctorTimerPlan({ server, home: 'C:\\a', platform: 'win32', env: {}, logDir: 'C:\\a' }), null)
+})
+
+test('init --dashboard-at-login also sets up the health check', () => {
+  const home = tempDir()
+  mkdirSync(join(home, '.cursor'))
+  const server = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'] }
+  const calls = []
+  const run = (bin, args) => {
+    calls.push([bin, ...args].join(' '))
+    return 'ok'
+  }
+  const options = { home, platform: 'darwin', env: {}, run, server, only: ['cursor'], dashboardAtLogin: true, logDir: join(home, '.synapse'), uid: 501 }
+  const outcome = runInit(options)
+  const timer = outcome.results.find((result) => result.id === 'doctor-timer')
+  assert.equal(timer.status, 'added')
+  assert.ok(calls.some((call) => call.endsWith('io.github.farithjhg.synapse-doctor.plist') && call.startsWith('launchctl bootstrap')))
+  assert.match(formatInit(outcome), /Health check: every six hours/)
+  assert.equal(runInit(options).results.find((result) => result.id === 'doctor-timer').status, 'unchanged')
+  const win = runInit({ ...options, home: tempDir(), platform: 'win32', env: { APPDATA: join(tempDir(), 'AppData') } })
+  assert.equal(win.results.find((result) => result.id === 'doctor-timer').status, 'skipped')
+})
+
+test('doctor: the hook tells the agent to say so when the tools are missing', () => {
+  assert.match(hookReminder('synapse', { tools: 'plain' }), /If the synapse tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor\.$/)
+})
+
+test('doctor: notifications pass the text as an argument', () => {
+  const calls = []
+  assert.equal(notify('it\'s "broken"', { platform: 'darwin', run: (bin, args) => calls.push([bin, args]) }), true)
+  assert.deepEqual(calls[0][1].at(-1), 'it\'s "broken"')
+  assert.equal(notify('x', { platform: 'win32', run: () => {} }), false)
+})
+

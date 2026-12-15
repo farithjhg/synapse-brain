@@ -762,6 +762,26 @@ function renderAttention(stats) {
  * Recall by keywords answers about a tenth as often as recall by meaning: say
  * so on the main page, not only on the Config page, with how to fix it.
  */
+/** The last `synapse doctor` check, when an app couldn't start Synapse. */
+function renderHealthBanner(stats) {
+  const banner = $('#health-banner')
+  const health = !ONLINE && stats.health
+  banner.hidden = !health?.problems?.length
+  if (banner.hidden) return
+  const names = health.problems.map((problem) => problem.name)
+  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  const when = health.checkedAt ? new Date(health.checkedAt).toLocaleString() : 'the last check'
+  const fix = health.problems.find((problem) => problem.fix)?.fix ?? 'npx synapse-brain doctor'
+  banner.replaceChildren(
+    `Synapse didn't start in ${list} at ${when}, so ${names.length === 1 ? 'that app works' : 'those apps work'} without memory. Run `,
+    Object.assign(document.createElement('code'), { textContent: fix }),
+    ', then restart them. ',
+    Object.assign(document.createElement('code'), { textContent: 'npx synapse-brain doctor' }),
+    ' shows why and clears this once it starts.',
+  )
+  banner.title = health.problems.map((problem) => `${problem.name}: ${problem.detail}`).join('\n')
+}
+
 function renderKeywordBanner(stats) {
   const banner = $('#keyword-banner')
   const emb = stats.embedding
@@ -800,6 +820,7 @@ async function refresh({ silent = true } = {}) {
     const previousCount = state.total
     renderStats(stats)
     renderAttention(stats)
+    renderHealthBanner(stats)
     renderKeywordBanner(stats)
     if (graph) setGraph(graph)
     renderFeed(feed.episodes ?? [])
