@@ -101,7 +101,8 @@ test('doctor: the memory map at login, alive or with its log', async () => {
     args: ['-y', 'synapse-brain', 'serve'],
     env: { PATH: '/opt/homebrew/bin:/usr/bin' },
   })
-  const gone = await runDoctor({ home: mac, platform: 'darwin', env: {}, logDir: mac, fetchOk: async () => true })
+  // As after a Node update that removed it (GitHub's macOS machines do have this npx).
+  const gone = await runDoctor({ home: mac, platform: 'darwin', env: {}, logDir: mac, fetchOk: async () => true, exists: () => false })
   assert.match(gone.results[0].detail, /\/opt\/homebrew\/bin\/npx is missing/)
 })
 
