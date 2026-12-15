@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.2
 
 - **Many agents on one memory.** Every app and every parallel agent (Symphony runs one Codex per issue) starts its own Synapse on the same file. A test with 10 and 20 processes remembering and recalling at once found two errors reaching the agent, both fixed:
   - "database is locked" when a process started while another was writing: it switched the file to WAL before setting how long to wait for a lock.
