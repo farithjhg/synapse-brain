@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { readFile, writeFile } from 'node:fs/promises'
 import { dirname, extname, join, normalize, resolve, sep } from 'node:path'
@@ -96,22 +96,47 @@ export function rejectForeign(request, { host, port, pathname = '' }) {
  * made once and kept, readable by its owner only, so every Synapse process on
  * this account (each app starts its own) asks for the same one.
  */
+const MIN_KEY_LENGTH = 32
+
+/** The key in `file`, or null when it is missing, empty or too short to be one. */
+function readKey(file) {
+  try {
+    const value = readFileSync(file, 'utf8').trim()
+    return value.length >= MIN_KEY_LENGTH ? value : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The key is written in full to a private temp file, then put in place in one
+ * step, so no other process ever reads a half-written key. An empty key would
+ * let any request through, so a key shorter than MIN_KEY_LENGTH (an empty or
+ * damaged file) is replaced, never used.
+ */
 export function dashboardKey(file) {
-  try {
-    const existing = readFileSync(file, 'utf8').trim()
-    if (existing.length >= 32) return existing
-  } catch {}
-  const key = randomBytes(24).toString('base64url')
+  const existing = readKey(file)
+  if (existing) return existing
   mkdirSync(dirname(file), { recursive: true })
+  const key = randomBytes(24).toString('base64url')
+  const temp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`
+  writeFileSync(temp, `${key}\n`, { mode: 0o600 })
   try {
-    writeFileSync(file, `${key}\n`, { mode: 0o600, flag: 'wx' })
-    return key
-  } catch (error) {
-    // Another process made it first: use theirs.
-    if (error.code === 'EEXIST') return readFileSync(file, 'utf8').trim()
-    // A file too short to be a key, say: replace it.
-    writeFileSync(file, `${key}\n`, { mode: 0o600 })
-    return key
+    try {
+      // Fails if the file exists: the first process to get here wins.
+      linkSync(temp, file)
+      return key
+    } catch {
+      // Another process made a good key first: use theirs.
+      const theirs = readKey(file)
+      if (theirs) return theirs
+      // A file that is empty or too short to be a key (or a disk with no
+      // hard links): replace it.
+      renameSync(temp, file)
+      return readKey(file) ?? key
+    }
+  } finally {
+    rmSync(temp, { force: true })
   }
 }
 

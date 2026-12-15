@@ -1,9 +1,9 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync, statSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { Brain } from '../src/brain.js'
-import { startHttpServer } from '../src/http.js'
+import { dashboardKey, startHttpServer } from '../src/http.js'
 import { tempDir, testBrain } from './helpers.js'
 
 test('dashboard and REST API', async () => {
@@ -224,4 +224,30 @@ test('http: the memory map shows the last doctor report', async () => {
     await new Promise((resolve) => http.server.close(resolve))
     brain.close()
   }
+})
+
+test('dashboardKey makes one long key and keeps it', () => {
+  const file = join(tempDir(), 'dashboard.key')
+  const first = dashboardKey(file)
+  assert.ok(first.length >= 32)
+  assert.equal(readFileSync(file, 'utf8').trim(), first)
+  assert.equal(dashboardKey(file), first)
+})
+
+test('dashboardKey never uses an empty or short key file', () => {
+  for (const content of ['', '\n', 'short']) {
+    const file = join(tempDir(), 'dashboard.key')
+    writeFileSync(file, content)
+    const key = dashboardKey(file)
+    assert.ok(key.length >= 32, `content ${JSON.stringify(content)} gave a short key`)
+    assert.equal(readFileSync(file, 'utf8').trim(), key)
+  }
+})
+
+test('dashboardKey leaves no temp files behind and every caller gets the same key', () => {
+  const dir = tempDir()
+  const file = join(dir, 'dashboard.key')
+  const keys = new Set(Array.from({ length: 20 }, () => dashboardKey(file)))
+  assert.equal(keys.size, 1)
+  assert.deepEqual(readdirSync(dir), ['dashboard.key'])
 })
