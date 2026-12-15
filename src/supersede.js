@@ -23,6 +23,10 @@ const words = (pattern) => new RegExp(`(?<![\\p{L}\\p{N}])(?:${pattern})(?![\\p{
 const CHANGED = 'moved|relocated|switched|changed|migrated|replaced|renamed|became|no longer|not any ?more|anymore|instead|used to|se mudó|se mudaron|mudó|mudado|cambió|cambiado|cambiaron|ya no|en vez de'
 const CHANGE_IN_ANSWER = words(CHANGED)
 const CHANGE_IN_QUESTION = words(`${CHANGED}|now|new|currently|these days|ahora|nuev[oa]s?|actualmente`)
+// "Where did Luis move to?": the past tense of the question says it happened
+// (the verb itself is bare), so no change word is needed in the answer.
+// "How do I change the address?" is a how-to and does not match.
+const DID_CHANGE = /(?<![\p{L}\p{N}])did\b[^?.!]*?(?<![\p{L}\p{N}])(?:move|relocate|switch|migrate|change)(?![\p{L}\p{N}])/iu
 const MOVE = words('mov(?:e|ed|es|ing)|relocat\\p{L}*|mud(?:ó|o|ado|amos|aron|é)')
 // Word tokens that only say "it changed": not the subject of either fact.
 const CHANGE_TOKENS = ['w:mov', 'w:relocat', 'w:switch', 'w:chang', 'w:migrat', 'w:replac', 'w:new', 'w:now', 'w:longer', 'w:anymor', 'w:instead', 'w:mud', 'w:cambi', 'w:ahora', 'w:nuev']
@@ -52,7 +56,7 @@ export function questionKind(question) {
  * or null when there is none or two are equally likely.
  */
 export function findSuperseded({ question, answer }, candidates) {
-  const changes = CHANGE_IN_QUESTION.test(question) || CHANGE_IN_ANSWER.test(answer)
+  const changes = CHANGE_IN_QUESTION.test(question) || DID_CHANGE.test(question) || CHANGE_IN_ANSWER.test(answer)
   const moves = MOVE.test(`${question} ${answer}`)
   const asked = questionKind(question)
   const subject = [...wordTokens(question)].filter((token) => !startsWithAny(token, CHANGE_TOKENS))
