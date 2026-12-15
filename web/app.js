@@ -130,6 +130,8 @@ async function api(path, options = {}) {
   } catch {
     payload = null
   }
+  // The key is gone (a new browser profile, cleared cookies): the page explains.
+  if (response.status === 401 && payload?.locked) location.reload()
   if (!response.ok) {
     throw new Error(payload?.error ?? `request failed (${response.status})`)
   }

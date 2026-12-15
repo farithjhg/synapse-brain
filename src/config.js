@@ -68,6 +68,9 @@ export const DEFAULTS = {
   http: {
     host: '127.0.0.1',
     port: 4319,
+    // The memory map asks for a key kept in ~/.synapse/dashboard.key, so other
+    // accounts on a shared computer can't read it. `synapse open` passes it.
+    token: true,
   },
   mcp: {
     // Read-only for agents (SYNAPSE_READ_ONLY=1): recall and browse, never
@@ -140,6 +143,7 @@ export function loadConfig(overrides = {}) {
     webDir: join(ROOT, 'web'),
     // The last `synapse doctor` report, shown on the memory map.
     doctorPath: join(home, 'doctor.json'),
+    keyPath: join(home, 'dashboard.key'),
   }
   config.configPath = configPath
   return config

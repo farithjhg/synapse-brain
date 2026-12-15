@@ -542,6 +542,7 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   if (login?.remove) lines.push(`Memory map: ${dashboard}, started at every login. To stop that: ${login.remove}`)
   else if (!login) lines.push(`Memory map: ${dashboard} (opens while an agent is connected; run \`synapse serve\`, or init with --dashboard-at-login to keep it on)`)
   else lines.push(`Memory map: ${dashboard}`)
+  lines.push('  It is private to your account: open it the first time with `npx synapse-brain open`.')
   const timer = results.find((result) => result.id === 'doctor-timer')
   if (timer?.remove) lines.push(`Health check: every six hours, shown on the memory map. To stop it: ${timer.remove}`)
   lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')

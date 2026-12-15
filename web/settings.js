@@ -15,6 +15,7 @@ const state = { settings: null, busy: false }
 async function getJson(path) {
   const response = await fetch(path, { headers: { accept: 'application/json' } })
   const body = await response.json().catch(() => null)
+  if (response.status === 401 && body?.locked) location.reload()
   if (!response.ok) throw new Error(body?.error ?? `request failed (${response.status})`)
   return body
 }

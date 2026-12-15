@@ -16,7 +16,7 @@ Include what you found, how to reproduce it, and what an attacker could do. You'
 
 ## Design notes
 
-- **Local mode** listens on `127.0.0.1` only and rejects cross-site requests. It has no login yet, so other accounts on a shared computer can reach the memory map; the memory files themselves are readable by their owner only (since 0.3.1).
+- **Local mode** listens on `127.0.0.1` only and rejects cross-site requests. Since 0.3.2 the memory map asks for a key kept in a file only its owner can read (`synapse open` passes it; the browser keeps it in an HttpOnly, SameSite=Strict cookie), so other accounts on a shared computer can't use it. Programs running as the same account are not kept out: they can read the memory files directly. The memory files are readable by their owner only (since 0.3.1).
 - **Online mode:**
   - Memory links are 256-bit random tokens, stored only as SHA-256 hashes.
   - Every memory is a separate SQLite file.

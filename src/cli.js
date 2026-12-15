@@ -47,6 +47,7 @@ Usage:
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
   synapse serve                 Run only the dashboard/HTTP API
+  synapse open                  Open the memory map in your browser (starts it if it isn't running)
   synapse recall <query>        Query the brain from the shell
   synapse remember <q> <a>      Teach a fact from the shell
   synapse search <query>        Search stored facts
@@ -118,6 +119,10 @@ async function main() {
   }
   if (command === 'cloud') {
     await runCloud()
+    return
+  }
+  if (command === 'open') {
+    await runOpen({ open: !flags['no-open'] })
     return
   }
   if (command === 'demo') {
@@ -290,6 +295,8 @@ async function runDemo({ open }) {
   }
   config.configPath = config.paths.configPath
   config.embedding = { ...config.embedding, provider: 'none' }
+  // Made-up facts: no key needed.
+  config.http.token = false
   if (!process.env.BRAIN_HTTP_PORT) config.http.port = 4320
   mkdirSync(dir, { recursive: true })
   const brain = new Brain({ config })
@@ -304,6 +311,56 @@ async function runDemo({ open }) {
   }
   process.stdout.write(`Demo memory map: ${http.url}\nTry asking it something in "Recall", or open Review. Ctrl+C to stop.\n`)
   if (open) openInBrowser(http.url)
+  const stop = () => {
+    http.server.close()
+    brain.close()
+    process.exit(0)
+  }
+  process.on('SIGINT', stop)
+  process.on('SIGTERM', stop)
+}
+
+/**
+ * Open the memory map with its key, which the browser then keeps. Uses the
+ * one already running (an agent app's, or the login item's); otherwise runs
+ * it here until Ctrl+C.
+ */
+async function runOpen({ open }) {
+  const { dashboardKey } = await import('./http.js')
+  const config = loadConfig()
+  const key = config.http.token === false ? null : dashboardKey(config.paths.keyPath)
+  const alive = async (url) => {
+    try {
+      const response = await fetch(`${url}/api/health`, { signal: AbortSignal.timeout(1500) })
+      return response.ok
+    } catch {
+      return false
+    }
+  }
+  let url = null
+  try {
+    const runtime = JSON.parse(readFileSync(config.paths.runtimePath, 'utf8'))
+    if (runtime?.url && (await alive(runtime.url))) url = runtime.url
+  } catch {}
+  const standard = `http://${config.http.host}:${config.http.port}`
+  if (!url && (await alive(standard))) url = standard
+  let brain = null
+  let http = null
+  if (!url) {
+    brain = new Brain({ config })
+    http = await startHttpServer({ brain, config })
+    if (!http) {
+      brain.close()
+      throw new Error(`could not open port ${config.http.port}`)
+    }
+    url = http.url
+  }
+  const link = key ? `${url}/?key=${key}` : url
+  process.stdout.write(`Memory map: ${link}\n`)
+  if (key) process.stdout.write('The link holds your key; the browser keeps it, so next time the address alone works.\n')
+  if (open) openInBrowser(link)
+  if (!http) return
+  process.stdout.write('Running here until Ctrl+C (an agent app or `init --dashboard-at-login` keeps it on).\n')
   const stop = () => {
     http.server.close()
     brain.close()

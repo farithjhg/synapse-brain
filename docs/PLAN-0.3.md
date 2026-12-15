@@ -330,7 +330,7 @@ B is the likely one: the agent words the move differently and forgets `replaces`
 
 A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0.3.1: memory files readable by their owner only, a 400 instead of a 500 for a malformed path, numbers that aren't numbers, the secret guard's Spanish false positives and Azure keys, a useless comparison. Left for later:
 
-### 11a. A local token for the memory map
+### 11a. A local token for the memory map (done for 0.3.2)
 
 **Problem.** The local API has no login. Programs of the same account can read `synapse.db` directly, so a token doesn't help there; it helps on a computer shared with other accounts, which can reach `127.0.0.1:4319`.
 

@@ -22,9 +22,12 @@ export function testConfig(dir, overrides = {}) {
   const config = loadConfig({ ...overrides, llm: { apiKeyEnv: 'SYNAPSE_TEST_NO_KEY', ...overrides.llm }, embedding: { provider: 'none', ...overrides.embedding } })
   if (prev === undefined) delete process.env.BRAIN_CONFIG
   else process.env.BRAIN_CONFIG = prev
-  config.http = { ...config.http, host: '127.0.0.1', port: 0 }
+  // The memory map's key is off unless a test turns it on.
+  config.http = { ...config.http, host: '127.0.0.1', port: 0, token: overrides.http?.token ?? false }
   config.paths = {
     ...config.paths,
+    keyPath: join(dir, 'dashboard.key'),
+    doctorPath: join(dir, 'doctor.json'),
     root: dir,
     dataDir: dir,
     dbPath: join(dir, 'synapse.db'),
