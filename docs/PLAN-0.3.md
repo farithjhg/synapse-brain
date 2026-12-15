@@ -338,7 +338,7 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Tests.** Without the token, the API answers 401; with it, as today. The page opened by `synapse open` works.
 
-### 11b. A cap on accounts in the online mode
+### 11b. A cap on accounts in the online mode (done for 0.3.2)
 
 **Problem.** Sign-up allows 10 memories per hour per address and has no total cap, so a public server's disk can fill.
 

@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { createCloudServer } from '../src/cloud.js'
 import { tempDir, testConfig } from './helpers.js'
@@ -243,4 +243,45 @@ test('a malformed token in the path is an unknown memory, not a server error', a
     assert.equal((await fetch(`${base}/m/%zz`)).status, 404)
     assert.equal((await rpc(`${base}/mcp/%zz`, 'tools/list', {})).status, 401)
   })
+})
+
+test('cloud: sign-up closes past the account cap or low disk; existing memories keep working', () =>
+  withCloud({ maxAccounts: 2 }, async ({ signup, tool }) => {
+    const first = await (await signup('One')).json()
+    assert.equal((await signup('Two')).status, 201)
+    const full = await signup('Three')
+    assert.equal(full.status, 503)
+    assert.match((await full.json()).error, /not taking new memories right now\. Existing memories still work/)
+    const stored = await tool(first.mcpUrl, 'remember', { question: 'Still works?', answer: 'Yes.' })
+    assert.equal(stored.isError, false)
+  }))
+
+test('cloud: low free disk closes sign-up too', () =>
+  withCloud({ minFreeMb: Number.MAX_SAFE_INTEGER }, async ({ signup }) => {
+    assert.equal((await signup('One')).status, 503)
+  }))
+
+test('cloud: the operator lists inactive memories and removes one', async () => {
+  const { listAccounts, removeAccount, AccountStore } = await import('../src/cloud.js')
+  const dir = tempDir()
+  const store = new AccountStore(join(dir, 'accounts.db'))
+  const day = 24 * 60 * 60 * 1000
+  const now = Date.UTC(2026, 11, 15)
+  const old = store.create('Old one', now - 200 * day)
+  const recent = store.create('Recent one', now - 300 * day)
+  store.touch(recent.id, now - day)
+  store.close()
+  mkdirSync(join(dir, 'users', old.id), { recursive: true })
+  writeFileSync(join(dir, 'users', old.id, 'synapse.db'), Buffer.alloc(2048))
+
+  const all = listAccounts({ dataDir: dir, now })
+  assert.deepEqual(all.map((account) => account.name), ['Old one', 'Recent one'], 'least recently used first')
+  assert.equal(all[0].bytes, 2048)
+  assert.deepEqual(listAccounts({ dataDir: dir, inactiveDays: 90, now }).map((account) => account.id), [old.id])
+
+  assert.equal(removeAccount({ dataDir: dir, id: old.id }), true)
+  assert.equal(existsSync(join(dir, 'users', old.id)), false)
+  assert.equal(removeAccount({ dataDir: dir, id: old.id }), false)
+  assert.throws(() => removeAccount({ dataDir: dir, id: '../etc' }), /not an account id/)
+  assert.deepEqual(listAccounts({ dataDir: dir, now }).map((account) => account.id), [recent.id])
 })

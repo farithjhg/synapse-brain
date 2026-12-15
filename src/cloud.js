@@ -14,7 +14,7 @@
  */
 import { createHash, randomBytes } from 'node:crypto'
 import { createServer } from 'node:http'
-import { closeSync, existsSync, mkdirSync, openSync, rmSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { ownerOnly } from './db.js'
 import { extname, join, resolve, sep } from 'node:path'
@@ -32,6 +32,11 @@ export const CLOUD_DEFAULTS = {
   idleCloseMs: 10 * 60_000,
   maxFactsPerMemory: 20_000,
   signupsPerHourPerIp: 10,
+  // Sign-up stops (503) past this many memories, or with less free disk than
+  // this, so a public server can't fill its disk. Existing memories keep
+  // working; nothing is deleted on its own.
+  maxAccounts: 1000,
+  minFreeMb: 1024,
   requestsPerMinutePerMemory: 240,
   maxBodyBytes: 1_000_000,
   maxBatch: 50,
@@ -146,6 +151,59 @@ export function clientIp(request, trustProxy) {
   return request.socket.remoteAddress || '?'
 }
 
+/** Free disk space under `dir`, in MB; Infinity when the system won't say. */
+export function freeMb(dir) {
+  try {
+    const stats = statfsSync(dir)
+    return (Number(stats.bavail) * Number(stats.bsize)) / (1024 * 1024)
+  } catch {
+    return Infinity
+  }
+}
+
+/** Bytes used by a folder and everything under it. */
+function folderBytes(dir) {
+  let total = 0
+  try {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const path = join(dir, entry.name)
+      total += entry.isDirectory() ? folderBytes(path) : statSync(path).size
+    }
+  } catch {}
+  return total
+}
+
+/**
+ * The memories on a server, for its operator: least recently used first,
+ * with their size. `inactiveDays` keeps those unused for that long.
+ */
+export function listAccounts({ dataDir, inactiveDays = 0, now = Date.now() }) {
+  const accounts = new AccountStore(join(dataDir, 'accounts.db'))
+  try {
+    const cutoff = now - inactiveDays * 24 * 60 * 60 * 1000
+    return accounts
+      .list()
+      .filter((account) => !inactiveDays || (account.lastSeenAt ?? account.createdAt) < cutoff)
+      .map((account) => ({ ...account, bytes: folderBytes(join(dataDir, 'users', account.id)) }))
+  } finally {
+    accounts.close()
+  }
+}
+
+/** Delete one memory: its account and its folder. Stop the server first. */
+export function removeAccount({ dataDir, id }) {
+  if (!/^u_[A-Za-z0-9_-]+$/.test(String(id))) throw new Error(`not an account id: ${id}`)
+  const accounts = new AccountStore(join(dataDir, 'accounts.db'))
+  try {
+    if (!accounts.list().some((account) => account.id === id)) return false
+    accounts.remove(id)
+    rmSync(join(dataDir, 'users', id), { recursive: true, force: true })
+    return true
+  } finally {
+    accounts.close()
+  }
+}
+
 /** Accounts: id, display name, token hash. */
 export class AccountStore {
   constructor(path) {
@@ -190,6 +248,14 @@ export class AccountStore {
     return this.db.prepare('SELECT COUNT(*) AS n FROM accounts').get().n
   }
 
+  /** Every account, least recently used first. */
+  list() {
+    return this.db
+      .prepare('SELECT id, name, created_at, last_seen_at FROM accounts ORDER BY COALESCE(last_seen_at, created_at), id')
+      .all()
+      .map((row) => ({ id: row.id, name: row.name, createdAt: row.created_at, lastSeenAt: row.last_seen_at ?? null }))
+  }
+
   close() {
     this.db.close()
   }
@@ -208,6 +274,22 @@ export function createCloudServer({ config, options = {} }) {
   const cloudDir = join(webDir, 'cloud')
   const open = new Map() // account id -> { brain, mcp, lastUsed }
   const signups = new RateLimiter(settings.signupsPerHourPerIp, 3_600_000)
+  let lastFullWarning = 0
+
+  /** Why sign-up is closed now, or null. Logged at most once an hour. */
+  function signupClosed(now = Date.now()) {
+    const reason =
+      accounts.count() >= settings.maxAccounts
+        ? `it holds ${settings.maxAccounts} memories, the most it is set to hold (cloud.maxAccounts)`
+        : freeMb(dataDir) < settings.minFreeMb
+          ? `less than ${settings.minFreeMb} MB of disk is free (cloud.minFreeMb)`
+          : null
+    if (reason && now - lastFullWarning > 3_600_000) {
+      lastFullWarning = now
+      console.error(`[synapse] sign-up is closed: ${reason}. See \`synapse cloud accounts\` for inactive memories.`)
+    }
+    return reason
+  }
   const calls = new RateLimiter(settings.requestsPerMinutePerMemory, 60_000)
   let publicUrl = settings.publicUrl
   // One embedder for every memory: one connection to Ollama, one availability check.
@@ -379,6 +461,7 @@ export function createCloudServer({ config, options = {} }) {
         const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
         if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
         const ip = clientIp(request, settings.trustProxy)
+        if (signupClosed()) return send(response, 503, { error: 'This server is not taking new memories right now. Existing memories still work. Try again later, or run your own: npx synapse-brain init.' })
         if (!signups.allow(ip)) return send(response, 429, { error: 'Too many new memories from this address; try again in an hour.' })
         const body = await readBody(request, 10_000)
         const name = String(body.name ?? '').replace(/\s+/g, ' ').trim().slice(0, 60)

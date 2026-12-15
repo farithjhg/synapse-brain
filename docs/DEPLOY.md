@@ -42,7 +42,16 @@ Any host that runs a container with a persistent volume works: a small VPS, Fly.
 | `SYNAPSE_OLLAMA_URL` | `http://127.0.0.1:11434` | Ollama address |
 | `SYNAPSE_EMBEDDING_MODEL` | `embeddinggemma` | Embedding model name in Ollama |
 
-Limits are set in `config.json` under `"cloud"`: `maxFactsPerMemory` (20,000), `requestsPerMinutePerMemory` (240), `signupsPerHourPerIp` (10), `maxOpenMemories` (200), `idleCloseMs` (10 minutes), `maxBatch` (50 MCP messages per request; each one counts toward the per-minute limit).
+Limits are set in `config.json` under `"cloud"`: `maxFactsPerMemory` (20,000), `requestsPerMinutePerMemory` (240), `signupsPerHourPerIp` (10), `maxOpenMemories` (200), `idleCloseMs` (10 minutes), `maxBatch` (50 MCP messages per request; each one counts toward the per-minute limit), `maxAccounts` (1,000) and `minFreeMb` (1,024).
+
+Past `maxAccounts` memories, or with less than `minFreeMb` of free disk, sign-up answers 503 ("not taking new memories right now") and the server logs why, at most once an hour. Existing memories keep working, and nothing is deleted on its own: a memory is someone's. To make room, list the memories least recently used first, with their size, and remove the ones you decide to (stop the server first):
+
+```bash
+synapse cloud accounts --inactive-days 180
+synapse cloud remove u_AbC123...
+```
+
+Both use the same data folder as `synapse cloud` (`BRAIN_DATA_DIR`, or `~/.synapse/cloud`).
 
 ## Data and backups
 

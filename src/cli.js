@@ -45,6 +45,9 @@ Usage:
       --json                    print the report as JSON
   synapse demo                  Open the memory map on a ready-made demo memory (separate from yours)
   synapse cloud                 Run the online, multi-user service (see docs/DEPLOY.md)
+  synapse cloud accounts        List its memories, least recently used first
+      --inactive-days <n>       only those unused for n days
+  synapse cloud remove <id>     Delete one memory (stop the server first)
   synapse [mcp]                 Run the MCP stdio server + dashboard (default)
   synapse serve                 Run only the dashboard/HTTP API
   synapse open                  Open the memory map in your browser (starts it if it isn't running)
@@ -86,6 +89,7 @@ async function main() {
       notify: { type: 'boolean' },
       quiet: { type: 'boolean' },
       json: { type: 'boolean' },
+      'inactive-days': { type: 'string' },
     },
   })
   const command = positionals[0] ?? 'mcp'
@@ -118,6 +122,10 @@ async function main() {
     return
   }
   if (command === 'cloud') {
+    if (positionals[1] === 'accounts' || positionals[1] === 'remove') {
+      await runCloudAdmin(positionals.slice(1), flags)
+      return
+    }
     await runCloud()
     return
   }
@@ -281,6 +289,31 @@ async function runCloud() {
   }
   process.on('SIGINT', stop)
   process.on('SIGTERM', stop)
+}
+
+function cloudDataDir() {
+  return process.env.BRAIN_DATA_DIR ? loadConfig().paths.dataDir : join(synapseHome(), 'cloud')
+}
+
+async function runCloudAdmin([action, id], flags) {
+  const { listAccounts, removeAccount } = await import('./cloud.js')
+  const dataDir = cloudDataDir()
+  if (action === 'remove') {
+    if (!id) throw new Error('cloud remove needs an account id (see `synapse cloud accounts`)')
+    process.stdout.write(removeAccount({ dataDir, id }) ? `Deleted ${id} and its folder.\n` : `No account ${id}.\n`)
+    return
+  }
+  const days = Number(flags['inactive-days'] ?? 0)
+  const accounts = listAccounts({ dataDir, inactiveDays: Number.isFinite(days) && days > 0 ? days : 0 })
+  if (flags.json) {
+    print(accounts)
+    return
+  }
+  const day = (ms) => (ms ? new Date(ms).toISOString().slice(0, 10) : 'never')
+  process.stdout.write(`${accounts.length} memor${accounts.length === 1 ? 'y' : 'ies'} in ${dataDir}\n`)
+  for (const account of accounts) {
+    process.stdout.write(`  ${account.id}  last used ${day(account.lastSeenAt).padEnd(10)}  created ${day(account.createdAt)}  ${(account.bytes / 1024 / 1024).toFixed(1).padStart(7)} MB  ${account.name}\n`)
+  }
 }
 
 async function runDemo({ open }) {
