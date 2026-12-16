@@ -2,6 +2,7 @@ import { bounded } from './bounds.js'
 import { newId } from './db.js'
 import { entityKey, extractEntities, normalizeText, wordTokens } from './embed.js'
 import { ruleLine } from './rules.js'
+import { withoutSecret } from './secrets.js'
 
 /**
  * The context graph around the fact neurons, modelled on AWS Context's design:
@@ -316,7 +317,10 @@ export function feedback(brain, input = {}) {
   const neuron = store.getNeuron(id)
   if (!neuron) throw new Error(`no fact with id ${id}`)
   const now = Date.now()
-  store.addFeedback({ id: newId('f'), neuronId: id, verdict, note: String(input.note ?? '').slice(0, 2000), query: String(input.query ?? '').slice(0, 2000), createdAt: now })
+  // A note or query is checked whole, before it is cut, so no half of a key slips through.
+  const note = withoutSecret(input.note).slice(0, 2000)
+  const query = withoutSecret(input.query).slice(0, 2000)
+  store.addFeedback({ id: newId('f'), neuronId: id, verdict, note, query, createdAt: now })
 
   // A fact marked outdated or wrong leaves recall at once (unless the policy
   // only lowers its weight). It is retired as it was, so restoring it brings
@@ -343,15 +347,15 @@ export function feedback(brain, input = {}) {
     // or a similar question brings it back: take it out of recall, keep it as
     // history, and (by default) let a person undo it.
     const rule = policy(brain.config, verdict === 'outdated' ? 'staleness' : 'wrongFeedback')
-    retired = brain._retire(id, { reason: verdict, note: input.note ?? '' }, now)
+    retired = brain._retire(id, { reason: verdict, note }, now)
     if (rule === 'review') {
-      const why = input.note ? `: ${preview(input.note, 200).replace(/[.!?]+$/u, '')}` : ''
+      const why = note ? `: ${preview(note, 200).replace(/[.!?]+$/u, '')}` : ''
       proposal = propose(store, {
         kind: verdict === 'outdated' ? 'outdated' : 'flagged',
         neuronId: id,
         subject: neuron.question,
         reason: `An agent marked this fact as ${verdict}${why}. It no longer answers recall. Apply to confirm; discard to restore it.`,
-        payload: { note: input.note ?? '', historyId: retired.id },
+        payload: { note, historyId: retired.id },
       }, now)
     }
   }

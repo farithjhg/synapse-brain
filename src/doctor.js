@@ -11,6 +11,7 @@
  * the report, doctor.json, which the memory map shows as a banner.
  */
 import { execFileSync, spawn } from 'node:child_process'
+import { windowsCommandLine } from './winshell.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
@@ -69,7 +70,11 @@ export function probeServer(entry, { timeout = 30000, env = process.env, cwd = h
       resolve({ ...result, ms: Date.now() - started })
     }
     try {
-      child = spawn(entry.command, entry.args ?? [], { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], shell: platform === 'win32', windowsHide: true })
+      const options = { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
+      // Windows apps find .cmd launchers (npx) through the shell; the line is quoted for it.
+      child = platform === 'win32'
+        ? spawn(windowsCommandLine(entry.command, entry.args ?? []), { ...options, shell: true })
+        : spawn(entry.command, entry.args ?? [], options)
     } catch (error) {
       resolve({ ok: false, error: error.message, ms: 0 })
       return

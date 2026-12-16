@@ -1,8 +1,7 @@
 /**
  * Anthropic Messages API used as the "unknown fact" fallback.
- * Compatible with claude-haiku-3-5 and any other Anthropic model.
- * The interface is identical to the previous OpenAI-compatible module so
- * nothing else in the codebase needs to change.
+ * The model is config.llm.model (default claude-haiku-4-5); any Anthropic
+ * model that takes the Messages API works.
  */
 
 const DEFAULT_BASE_URL = 'https://api.anthropic.com/v1'

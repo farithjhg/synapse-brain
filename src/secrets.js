@@ -43,6 +43,17 @@ function luhn(digits) {
 const PASSWORD = /\b(?:password|passwd|passcode|pwd|contraseña|clave)\b\s*(?:is|was|es|era|=|:)\s*["'`]?([^\s"'`]{4,})/giu
 const looksLikePassword = (word) => /\d/.test(word) || /[^\p{L}\p{N}.,;:!?)]/u.test(word) || /\p{Ll}\p{Lu}/u.test(word)
 
+/**
+ * `text` as it may be kept or shown: unchanged, or a placeholder naming the
+ * kind of secret it held. For text that is logged rather than taught (feedback
+ * notes, recall questions), where refusing the whole call would lose the rest.
+ */
+export function withoutSecret(text) {
+  const value = String(text ?? '')
+  const kind = findSecret(value)
+  return kind ? `[removed: looked like ${kind}]` : value
+}
+
 export function findSecret(text) {
   const value = String(text ?? '')
   for (const [kind, pattern] of PATTERNS) if (pattern.test(value)) return kind

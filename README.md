@@ -53,7 +53,7 @@ Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
-**From source** (before the package is on npm, or to hack on it): needs Node 22.5 or newer, nothing to install.
+**From source** (before the package is on npm, or to hack on it): needs Node 22.13 or newer, nothing to install.
 
 ```bash
 git clone https://github.com/farithjhg/synapse-brain.git synapse && cd synapse

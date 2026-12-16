@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Local memory for AI agents that says \"not sure\" instead of guessing. One-line MCP setup, live memory map, no dependencies.",
   "engines": {
-    "node": ">=22.5.0"
+    "node": ">=22.13.0"
   },
   "bin": {
     "synapse": "src/cli.js"

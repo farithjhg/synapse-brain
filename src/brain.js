@@ -1,6 +1,6 @@
 import { bounded } from './bounds.js'
 import { Store, newId } from './db.js'
-import { findSecret } from './secrets.js'
+import { findSecret, withoutSecret } from './secrets.js'
 import {
   EMBEDDING_DIM,
   acronymPairs,
@@ -441,7 +441,9 @@ export class Brain {
 
   emit(event) {
     try {
-      this.events.emit('event', { ...event, at: Date.now() })
+      // Live listeners (the memory map, possibly hosted) never see a key a question carried.
+      const shown = typeof event.query === 'string' ? { ...event, query: withoutSecret(event.query) } : event
+      this.events.emit('event', { ...shown, at: Date.now() })
     } catch (error) {
       console.error(`[synapse] event listener failed: ${error?.message ?? error}`)
     }
@@ -789,7 +791,14 @@ export class Brain {
       // On a tie, the project's own fact comes first.
       .sort((a, b) => b.score - a.score || (b.neuron.scope ? 1 : 0) - (a.neuron.scope ? 1 : 0))
 
-    const threshold = bounded(options.minScore, this.config.retrieval.answerThreshold, 0, 1)
+    // minScore from an agent or the API (raiseOnly) can only make recall
+    // stricter: below the configured bar it is ignored, and with embeddings the
+    // margin check still applies. Internal callers and tests may lower it.
+    const configured = Number(this.config.retrieval.answerThreshold)
+    const rawMin = options.minScore
+    const asked = rawMin === null || rawMin === undefined || rawMin === '' || !Number.isFinite(Number(rawMin)) ? null : bounded(rawMin, configured, 0, 1)
+    const raiseOnly = options.raiseOnly === true
+    const threshold = raiseOnly ? Math.max(configured, asked ?? 0) : (asked ?? configured)
     const topK = bounded(options.topK, this.config.retrieval.topK, 1, 20)
     const matches = ranked.slice(0, topK).map((entry) => this._matchView(entry))
     const best = ranked[0]
@@ -805,14 +814,14 @@ export class Brain {
       ? ranked.find((entry) => answerKey(entry.neuron) !== answerKey(best.neuron) && !(best.neuron.scope && !entry.neuron.scope))
       : null
     const margin = best ? best.score - (rival?.score ?? 0) : 0
-    const useMargin = Boolean(semantic) && !Number.isFinite(Number(options.minScore ?? NaN))
+    const useMargin = Boolean(semantic) && (raiseOnly || asked === null)
     const retrieval = this.config.retrieval
     let confident
     if (!best) confident = false
     else if (best.score >= 0.999) confident = true
     else if (useMargin) {
       const needMargin = Number(retrieval.marginThreshold ?? 0.022) * (unverified ? 2 : 1)
-      confident = best.score >= Number(retrieval.semanticFloor ?? 0.5) && margin >= needMargin
+      confident = best.score >= Number(retrieval.semanticFloor ?? 0.5) && margin >= needMargin && (asked === null || best.score >= asked)
     } else {
       const needed = unverified ? Math.max(threshold, Number(retrieval.highConfidence)) : threshold
       confident = best.score >= needed
@@ -915,7 +924,8 @@ export class Brain {
 
     // Unknown: let the configured LLM answer, then persist what it learned.
     // A read-only caller (options.learn false) never gets an answer stored.
-    if (this.config.llm.enabled && this.apiKey && options.learn !== false) {
+    // A question that carries a key never leaves this computer.
+    if (this.config.llm.enabled && this.apiKey && options.learn !== false && !findSecret(query)) {
       const llm = await askLLM({
         question: query,
         apiKey: this.apiKey,
@@ -1705,7 +1715,7 @@ export class Brain {
     const answer = clean(input.answer, 20_000)
     if (!question) throw new Error('remember needs a non-empty question')
     if (!answer) throw new Error('remember needs a non-empty answer')
-    const secret = findSecret([question, answer, ...(Array.isArray(input.aliases) ? input.aliases : [])].join('\n'))
+    const secret = findSecret([question, answer, ...(Array.isArray(input.aliases) ? input.aliases : []), ...(Array.isArray(input.tags) ? input.tags : [])].join('\n'))
     if (secret) {
       throw new Error(`Not stored: this looks like ${secret}. Synapse never stores passwords, keys, tokens or card numbers. Store where the secret lives instead (for example "in 1Password, item Staging DB").`)
     }
@@ -2369,6 +2379,7 @@ export class Brain {
       this.store.addEpisode({
         id: newId('e'),
         ...episode,
+        query: withoutSecret(episode.query),
         latencyMs: episode.latencyMs ?? episode.latency ?? 0,
       })
     } catch (error) {

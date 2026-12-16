@@ -1,14 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, copyFileSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { ROOT } from '../src/config.js'
 import { formatDoctor, notificationText, notify, readHealth, runDoctor, saveReport } from '../src/doctor.js'
 import { doctorScript, doctorTimerPlan, readAutostart, setupAutostart } from '../src/autostart.js'
 import { formatInit, hookReminder, runInit } from '../src/init.js'
+import { quoteWindowsArg, windowsCommandLine } from '../src/winshell.js'
 import { tempDir } from './helpers.js'
 
 const cli = join(ROOT, 'src', 'cli.js')
+
+/**
+ * The environment for a doctor run in a temp home: these variables move where
+ * apps keep their settings (APPDATA is where Claude Desktop's is on Windows),
+ * so they point into `home`, never at the real apps of whoever runs the tests.
+ */
+function isolatedEnv(home, extra = {}) {
+  const env = { ...process.env, APPDATA: join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: join(home, '.config'), ...extra }
+  for (const name of ['CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'CODEX_HOME']) delete env[name]
+  return env
+}
 
 function writeEntry(file, entry) {
   mkdirSync(join(file, '..'), { recursive: true })
@@ -25,7 +38,7 @@ test('doctor: starts each entry and says which apps can\'t start Synapse, and wh
   chmodSync(join(bin, 'mytool'), 0o755)
   const dies = join(home, 'dies.js')
   writeFileSync(dies, 'console.error("boom: no sqlite"); process.exit(3)\n')
-  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' }
+  const env = isolatedEnv(home, { PATH: `${bin}${delimiter}${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' })
   // A real server, started the way init writes a checkout's entry.
   writeEntry(join(home, '.cursor', 'mcp.json'), { command: process.execPath, args: [cli, 'mcp'] })
   // A Node that a Homebrew or nvm update removed.
@@ -166,3 +179,50 @@ test('doctor: notifications pass the text as an argument', () => {
   assert.equal(notify('x', { platform: 'win32', run: () => {} }), false)
 })
 
+
+test('windowsCommandLine: paths with spaces are quoted for cmd.exe, plain words are not', () => {
+  assert.equal(quoteWindowsArg('mcp'), 'mcp')
+  assert.equal(quoteWindowsArg('C:\\Program Files\\nodejs\\node.exe'), '"C:\\Program Files\\nodejs\\node.exe"')
+  assert.equal(quoteWindowsArg('C:\\My Tools\\'), '"C:\\My Tools\\\\"', 'a trailing backslash is doubled so it does not escape the closing quote')
+  assert.equal(quoteWindowsArg('a&b'), '"a&b"', 'cmd.exe metacharacters are quoted')
+  assert.equal(quoteWindowsArg(''), '""')
+  assert.equal(quoteWindowsArg('50% off'), '"50"^%" off"', '% is written outside the quotes, where cmd.exe does not expand it')
+  assert.equal(quoteWindowsArg('C:\\%USERPROFILE%\\x y'), '"C:\\\\"^%"USERPROFILE"^%"\\x y"', 'a backslash before a closing quote is doubled')
+  assert.equal(quoteWindowsArg('a%%b c'), '"a"^%^%"b c"')
+  assert.throws(() => quoteWindowsArg('a"&calc'), /double quote/, 'a quote would flip cmd.exe out of the quoted part')
+  assert.throws(() => quoteWindowsArg('a\nb'), /line break/)
+  assert.equal(
+    windowsCommandLine('C:\\Program Files\\nodejs\\node.exe', ['C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js', 'mcp']),
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js" mcp',
+  )
+})
+
+test('windowsCommandLine on Windows: cmd.exe hands every value back as it was, also through a .cmd launcher', { skip: process.platform !== 'win32' }, () => {
+  const folder = join(tempDir(), 'with space')
+  mkdirSync(folder, { recursive: true })
+  const echo = join(folder, 'echo.js')
+  writeFileSync(echo, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))')
+  const launcher = join(folder, 'echo.cmd')
+  writeFileSync(launcher, '@node "%~dp0echo.js" %*\r\n')
+  const values = ['plain', 'two words', '50% off', '%PATH%', 'a&b|c<d>e^f', '(x);y,z=1', 'C:\\My Tools\\', '']
+  const run = (line) => JSON.parse(execFileSync(line, { shell: true, encoding: 'utf8', windowsHide: true }))
+  assert.deepEqual(run(windowsCommandLine(process.execPath, [echo, ...values])), values)
+  assert.deepEqual(run(windowsCommandLine(launcher, values)), values)
+})
+
+test('doctor on Windows: a command in a folder with spaces (C:\\Program Files) still starts', async () => {
+  const home = tempDir()
+  // Node where Windows installs it: in a folder whose name has a space. The
+  // shell Windows uses splits an unquoted path there, and so does sh, so this
+  // runs on every system.
+  const folder = join(home, 'Program Files', 'nodejs')
+  mkdirSync(folder, { recursive: true })
+  const node = join(folder, process.platform === 'win32' ? 'node.exe' : 'node')
+  if (process.platform === 'win32') copyFileSync(process.execPath, node)
+  else symlinkSync(process.execPath, node)
+  writeEntry(join(home, '.cursor', 'mcp.json'), { command: node, args: [cli, 'mcp'] })
+  const env = isolatedEnv(home, { SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47392' })
+  const report = await runDoctor({ home, platform: 'win32', env, timeout: 20000 })
+  const cursor = report.results.find((result) => result.id === 'cursor')
+  assert.equal(cursor?.status, 'ok', cursor?.detail)
+})
