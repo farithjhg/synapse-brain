@@ -71,7 +71,7 @@ const TOOLS = [
         topK: { type: 'number', description: 'Maximum related facts to return (default 5).' },
         minScore: {
           type: 'number',
-          description: 'Similarity needed to answer from memory, 0..1 (default from config, 0.65).',
+          description: 'Optional stricter similarity needed to answer from memory, 0..1. It can only raise the configured bar; a lower value is ignored.',
         },
       },
       required: ['query'],
@@ -266,7 +266,7 @@ async function callTool(name, args, brain, readOnly = false) {
   }
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, project: args.project, ...(readOnly ? { learn: false } : {}) })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, ...(readOnly ? { learn: false } : {}) })
     case 'remember':
       return brain.remember(args)
     case 'search':

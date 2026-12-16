@@ -4,7 +4,7 @@ Thanks for helping. Synapse is small on purpose: plain Node.js, no runtime depen
 
 ## Set up
 
-You need Node 22.5 or newer. There is nothing to install.
+You need Node 22.13 or newer (the first release where `node:sqlite` needs no flag). There is nothing to install.
 
 ```bash
 git clone https://github.com/farithjhg/synapse-brain.git synapse && cd synapse

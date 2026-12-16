@@ -332,7 +332,7 @@ export async function handleApi(request, response, { brain, config, url, pathnam
   }
   if (pathname === '/api/recall' && request.method === 'POST') {
     const body = await readJson(request)
-    json(response, 200, await brain.recall(body.query, { topK: body.topK, minScore: body.minScore }))
+    json(response, 200, await brain.recall(body.query, { topK: body.topK, minScore: body.minScore, raiseOnly: true }))
     return true
   }
   if (pathname === '/api/remember' && request.method === 'POST') {
@@ -396,7 +396,8 @@ export async function startHttpServer({ brain, config, attempts = 8 }) {
       // A malformed %-escape in the path is a bad request, not a server error.
       const status = Number(error?.status) || (error instanceof URIError ? 400 : 500)
       if (status >= 500) console.error(`[synapse] http error: ${error?.stack ?? error}`)
-      json(response, status, { error: error?.message ?? 'internal error' })
+      // A server error's message can hold file paths: it goes to the log, not the browser.
+      json(response, status, { error: status >= 500 ? 'internal error' : (error?.message ?? 'bad request') })
     }
   })
 

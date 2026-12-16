@@ -38,6 +38,9 @@ export const CLOUD_DEFAULTS = {
   maxAccounts: 1000,
   minFreeMb: 1024,
   requestsPerMinutePerMemory: 240,
+  // A memory with a live map open is never closed, so one token must not be
+  // able to hold it (and the open-memory cap) with endless streams.
+  maxEventStreamsPerMemory: 5,
   maxBodyBytes: 1_000_000,
   maxBatch: 50,
   // Only behind a reverse proxy you run: then the address it appends to
@@ -428,6 +431,12 @@ export function createCloudServer({ config, options = {} }) {
         const type = String(request.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase()
         if (type !== 'application/json') return send(response, 415, { error: 'content-type must be application/json' })
       }
+      if (rest === '/api/events' && request.method === 'GET') {
+        const streams = open.get(account.id)?.brain.events.listenerCount('event') ?? 0
+        if (streams >= settings.maxEventStreamsPerMemory) {
+          return send(response, 429, { error: `This memory already has ${settings.maxEventStreamsPerMemory} live maps open; close one first.` }, { 'retry-after': '30' })
+        }
+      }
       return withMemory(account, async ({ brain, config: tenantConfig }) => {
         if (rest === '/api/account' && request.method === 'GET') {
           return send(response, 200, { name: account.name, createdAt: account.createdAt, ...linksFor(request, token), facts: brain.store.countNeurons() })
@@ -516,6 +525,10 @@ export function createCloudServer({ config, options = {} }) {
         server.listen(port, host, resolvePromise)
       })
       const address = server.address()
+      if (!settings.publicUrl && !['127.0.0.1', 'localhost', '::1'].includes(host)) {
+        // Links are then built from each request's Host header, which a client chooses.
+        console.error('[synapse] cloud.publicUrl (SYNAPSE_PUBLIC_URL) is not set: memory links are built from the Host header of each request. Set it to the address people use.')
+      }
       return { port: address.port, url: settings.publicUrl || `http://${host === '0.0.0.0' ? 'localhost' : host}:${address.port}` }
     },
     async close() {
