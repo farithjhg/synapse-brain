@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.3
 
 - **Node 22.13 or newer.** `node:sqlite` needs the `--experimental-sqlite` flag before 22.13, so on 22.5–22.12 Synapse failed to start with `ERR_UNKNOWN_BUILTIN_MODULE` and apps quietly ran without memory. `engines` and the docs now say 22.13, and CI tests 22.13 as well as the newest 22 and 24.
 - **Secrets stay out of everything that is kept, not only facts.** A feedback `note` or `query`, a recall question (in the activity log and on the live map) and the history note of a retired fact are stored with a key replaced by `[removed: looked like …]`. A recall question that carries a key is never sent to the LLM fallback. Tags are checked with the rest of the fact.
@@ -8,7 +8,7 @@
 - **Online: at most 5 live maps per memory** (`cloud.maxEventStreamsPerMemory`). A memory with a live map open is never closed, so endless streams on one link could hold it, and the open-memory cap, forever. The server also warns at startup when it listens on a public address without `SYNAPSE_PUBLIC_URL`, and DEPLOY.md says to keep memory links out of reverse-proxy logs.
 - **The local memory map no longer sends a server error's message to the browser**; it goes to the log, as online.
 - **Many apps opening a new memory at once.** Each switches the new file to WAL, and two doing it at the same moment is a lock upgrade SQLite refuses at once, without waiting for `busy_timeout`, so one of them crashed with "database is locked" (44 of 360 opens in a test, and a Windows CI flake in `many agents on one memory`). The switch now waits and retries for up to 15 seconds.
-- **Windows: paths with spaces.** `synapse doctor` and `init` run commands through cmd.exe, which split an unquoted `C:\Program Files\nodejs\node.exe` and answered "'C:\Program' is not recognized". Doctor then reported a working app as broken, and `init` could hand Claude Code a broken entry. The command line is now quoted for cmd.exe (`src/winshell.js`), which also ends Node's DEP0190 warning.
+- **Windows: paths with spaces.** `synapse doctor` and `init` run commands through cmd.exe, which split an unquoted `C:\Program Files\nodejs\node.exe` and answered "'C:\Program' is not recognized". Doctor then reported a working app as broken, and `init` could hand Claude Code a broken entry. The command line is now quoted for cmd.exe (`src/winshell.js`), which also ends Node's DEP0190 warning. A value with a double quote or a line break is refused instead of being passed on (cmd.exe has no escape for a quote that holds when a `.cmd` launcher reads the line again), and `%` is kept out of cmd.exe's reach, so `%PATH%` in an argument stays as written.
 
 ## 0.3.2
 
