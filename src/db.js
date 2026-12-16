@@ -271,6 +271,23 @@ export function ownerOnly(path) {
   }
 }
 
+const SQLITE_BUSY = 5
+const isLocked = (error) => (error?.errcode & 0xff) === SQLITE_BUSY || /database is locked/i.test(String(error?.message))
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+
+/** Run fn, retrying for up to waitMs while another process holds the file's lock. */
+export function whileLocked(fn, waitMs = 15_000) {
+  const until = Date.now() + waitMs
+  for (let delay = 5; ; delay = Math.min(delay * 2, 250)) {
+    try {
+      return fn()
+    } catch (error) {
+      if (!isLocked(error) || Date.now() >= until) throw error
+      pause(delay)
+    }
+  }
+}
+
 export class Store {
   constructor(path) {
     this.path = path
@@ -286,7 +303,9 @@ export class Store {
     // Wait up to 15 s for another process's write: an agent would rather
     // wait than get "database is locked" (Windows locks files slowly).
     this.db.exec('PRAGMA busy_timeout = 15000;')
-    this.db.exec('PRAGMA journal_mode = WAL;')
+    // Two processes switching a new file to WAL at the same moment is a lock
+    // upgrade SQLite refuses at once, without waiting for busy_timeout: retry.
+    whileLocked(() => this.db.exec('PRAGMA journal_mode = WAL;'))
     this.db.exec('PRAGMA synchronous = NORMAL;')
     this.db.exec('PRAGMA foreign_keys = ON;')
     this.db.exec(SCHEMA)

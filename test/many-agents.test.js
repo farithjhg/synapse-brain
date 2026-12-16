@@ -1,7 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFileSync, spawn } from 'node:child_process'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { ROOT } from '../src/config.js'
 import { tempDir, testBrain } from './helpers.js'
 
@@ -32,4 +33,28 @@ test('a link another process made between our read and our write is strengthened
   assert.equal(again.id, made.id)
   assert.ok(again.weight > made.weight)
   brain.close()
+})
+
+test('many processes opening a brand-new memory at once: none fails with "database is locked"', async () => {
+  // Each one switches the new file to WAL. Two doing it at the same moment is
+  // a lock upgrade SQLite refuses at once, without waiting for busy_timeout,
+  // so the switch itself must wait and retry.
+  const store = pathToFileURL(join(ROOT, 'src', 'db.js')).href
+  const opener = `const { Store } = await import(${JSON.stringify(store)})
+const [db, startAt] = process.argv.slice(-2)
+while (Date.now() < Number(startAt)) {}
+try { new Store(db).close(); process.stdout.write('ok') } catch (error) { process.stdout.write(error.message) }`
+  const failures = []
+  for (let round = 0; round < 8; round += 1) {
+    const db = join(tempDir(), 'synapse.db')
+    const startAt = String(Date.now() + 600)
+    const outputs = await Promise.all(Array.from({ length: 10 }, () => new Promise((resolve) => {
+      let out = ''
+      const child = spawn(process.execPath, ['--no-warnings', '--input-type=module', '-e', opener, db, startAt])
+      child.stdout.on('data', (chunk) => (out += chunk))
+      child.on('exit', () => resolve(out))
+    })))
+    failures.push(...outputs.filter((out) => out !== 'ok'))
+  }
+  assert.deepEqual(failures, [])
 })
