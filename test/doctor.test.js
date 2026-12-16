@@ -11,6 +11,17 @@ import { tempDir } from './helpers.js'
 
 const cli = join(ROOT, 'src', 'cli.js')
 
+/**
+ * The environment for a doctor run in a temp home: these variables move where
+ * apps keep their settings (APPDATA is where Claude Desktop's is on Windows),
+ * so they point into `home`, never at the real apps of whoever runs the tests.
+ */
+function isolatedEnv(home, extra = {}) {
+  const env = { ...process.env, APPDATA: join(home, 'AppData', 'Roaming'), XDG_CONFIG_HOME: join(home, '.config'), ...extra }
+  for (const name of ['CLAUDE_CONFIG_DIR', 'COPILOT_HOME', 'CODEX_HOME']) delete env[name]
+  return env
+}
+
 function writeEntry(file, entry) {
   mkdirSync(join(file, '..'), { recursive: true })
   writeFileSync(file, JSON.stringify({ mcpServers: { synapse: entry } }))
@@ -26,7 +37,7 @@ test('doctor: starts each entry and says which apps can\'t start Synapse, and wh
   chmodSync(join(bin, 'mytool'), 0o755)
   const dies = join(home, 'dies.js')
   writeFileSync(dies, 'console.error("boom: no sqlite"); process.exit(3)\n')
-  const env = { ...process.env, PATH: `${bin}${delimiter}${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' }
+  const env = isolatedEnv(home, { PATH: `${bin}${delimiter}${process.env.PATH}`, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47391' })
   // A real server, started the way init writes a checkout's entry.
   writeEntry(join(home, '.cursor', 'mcp.json'), { command: process.execPath, args: [cli, 'mcp'] })
   // A Node that a Homebrew or nvm update removed.
@@ -191,7 +202,7 @@ test('doctor on Windows: a command in a folder with spaces (C:\\Program Files) s
   if (process.platform === 'win32') copyFileSync(process.execPath, node)
   else symlinkSync(process.execPath, node)
   writeEntry(join(home, '.cursor', 'mcp.json'), { command: node, args: [cli, 'mcp'] })
-  const env = { ...process.env, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47392' }
+  const env = isolatedEnv(home, { SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47392' })
   const report = await runDoctor({ home, platform: 'win32', env, timeout: 20000 })
   const cursor = report.results.find((result) => result.id === 'cursor')
   assert.equal(cursor?.status, 'ok', cursor?.detail)
