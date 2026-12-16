@@ -1,11 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { chmodSync, mkdirSync, statSync, utimesSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { ROOT } from '../src/config.js'
 import { formatDoctor, notificationText, notify, readHealth, runDoctor, saveReport } from '../src/doctor.js'
 import { doctorScript, doctorTimerPlan, readAutostart, setupAutostart } from '../src/autostart.js'
 import { formatInit, hookReminder, runInit } from '../src/init.js'
+import { quoteWindowsArg, windowsCommandLine } from '../src/winshell.js'
 import { tempDir } from './helpers.js'
 
 const cli = join(ROOT, 'src', 'cli.js')
@@ -166,3 +167,32 @@ test('doctor: notifications pass the text as an argument', () => {
   assert.equal(notify('x', { platform: 'win32', run: () => {} }), false)
 })
 
+
+test('windowsCommandLine: paths with spaces are quoted for cmd.exe, plain words are not', () => {
+  assert.equal(quoteWindowsArg('mcp'), 'mcp')
+  assert.equal(quoteWindowsArg('C:\\Program Files\\nodejs\\node.exe'), '"C:\\Program Files\\nodejs\\node.exe"')
+  assert.equal(quoteWindowsArg('C:\\My Tools\\'), '"C:\\My Tools\\\\"', 'a trailing backslash is doubled so it does not escape the closing quote')
+  assert.equal(quoteWindowsArg('a&b'), '"a&b"', 'cmd.exe metacharacters are quoted')
+  assert.equal(quoteWindowsArg(''), '""')
+  assert.equal(
+    windowsCommandLine('C:\\Program Files\\nodejs\\node.exe', ['C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js', 'mcp']),
+    '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js" mcp',
+  )
+})
+
+test('doctor on Windows: a command in a folder with spaces (C:\\Program Files) still starts', async () => {
+  const home = tempDir()
+  // Node where Windows installs it: in a folder whose name has a space. The
+  // shell Windows uses splits an unquoted path there, and so does sh, so this
+  // runs on every system.
+  const folder = join(home, 'Program Files', 'nodejs')
+  mkdirSync(folder, { recursive: true })
+  const node = join(folder, process.platform === 'win32' ? 'node.exe' : 'node')
+  if (process.platform === 'win32') copyFileSync(process.execPath, node)
+  else symlinkSync(process.execPath, node)
+  writeEntry(join(home, '.cursor', 'mcp.json'), { command: node, args: [cli, 'mcp'] })
+  const env = { ...process.env, SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '47392' }
+  const report = await runDoctor({ home, platform: 'win32', env, timeout: 20000 })
+  const cursor = report.results.find((result) => result.id === 'cursor')
+  assert.equal(cursor?.status, 'ok', cursor?.detail)
+})

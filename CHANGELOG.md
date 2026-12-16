@@ -7,6 +7,7 @@
 - **`minScore` can only make recall stricter.** An agent (MCP) or the API could pass `minScore: 0` and get a confident answer from an unrelated fact ("Where are the backups?" answered with the runbooks). A value below the configured bar is now ignored, and with embeddings the margin check still applies.
 - **Online: at most 5 live maps per memory** (`cloud.maxEventStreamsPerMemory`). A memory with a live map open is never closed, so endless streams on one link could hold it, and the open-memory cap, forever. The server also warns at startup when it listens on a public address without `SYNAPSE_PUBLIC_URL`, and DEPLOY.md says to keep memory links out of reverse-proxy logs.
 - **The local memory map no longer sends a server error's message to the browser**; it goes to the log, as online.
+- **Windows: paths with spaces.** `synapse doctor` and `init` run commands through cmd.exe, which split an unquoted `C:\Program Files\nodejs\node.exe` and answered "'C:\Program' is not recognized". Doctor then reported a working app as broken, and `init` could hand Claude Code a broken entry. The command line is now quoted for cmd.exe (`src/winshell.js`), which also ends Node's DEP0190 warning.
 
 ## 0.3.2
 

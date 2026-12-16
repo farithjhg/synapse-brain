@@ -5,6 +5,7 @@
  * JSON is left alone.
  */
 import { execFileSync } from 'node:child_process'
+import { windowsCommandLine } from './winshell.js'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, sep } from 'node:path'
@@ -118,7 +119,11 @@ export function knownClients({ home = homedir(), platform = process.platform, en
 }
 
 function defaultRun(bin, args) {
-  return execFileSync(bin, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], shell: process.platform === 'win32' })
+  const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  // On Windows `claude` is a .cmd found through the shell, and the paths passed
+  // to it (node, the checkout) can hold spaces: quote the line for cmd.exe.
+  if (process.platform === 'win32') return execFileSync(windowsCommandLine(bin, args), { ...options, shell: true })
+  return execFileSync(bin, args, options)
 }
 
 /** The first of `bin` and its fallback paths that runs, or null. */
