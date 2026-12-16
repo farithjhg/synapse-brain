@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
 import { chmodSync, copyFileSync, mkdirSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs'
 import { delimiter, join } from 'node:path'
 import { ROOT } from '../src/config.js'
@@ -185,10 +186,28 @@ test('windowsCommandLine: paths with spaces are quoted for cmd.exe, plain words 
   assert.equal(quoteWindowsArg('C:\\My Tools\\'), '"C:\\My Tools\\\\"', 'a trailing backslash is doubled so it does not escape the closing quote')
   assert.equal(quoteWindowsArg('a&b'), '"a&b"', 'cmd.exe metacharacters are quoted')
   assert.equal(quoteWindowsArg(''), '""')
+  assert.equal(quoteWindowsArg('50% off'), '"50"^%" off"', '% is written outside the quotes, where cmd.exe does not expand it')
+  assert.equal(quoteWindowsArg('C:\\%USERPROFILE%\\x y'), '"C:\\\\"^%"USERPROFILE"^%"\\x y"', 'a backslash before a closing quote is doubled')
+  assert.equal(quoteWindowsArg('a%%b c'), '"a"^%^%"b c"')
+  assert.throws(() => quoteWindowsArg('a"&calc'), /double quote/, 'a quote would flip cmd.exe out of the quoted part')
+  assert.throws(() => quoteWindowsArg('a\nb'), /line break/)
   assert.equal(
     windowsCommandLine('C:\\Program Files\\nodejs\\node.exe', ['C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js', 'mcp']),
     '"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\Ana Ruiz\\synapse\\src\\cli.js" mcp',
   )
+})
+
+test('windowsCommandLine on Windows: cmd.exe hands every value back as it was, also through a .cmd launcher', { skip: process.platform !== 'win32' }, () => {
+  const folder = join(tempDir(), 'with space')
+  mkdirSync(folder, { recursive: true })
+  const echo = join(folder, 'echo.js')
+  writeFileSync(echo, 'process.stdout.write(JSON.stringify(process.argv.slice(2)))')
+  const launcher = join(folder, 'echo.cmd')
+  writeFileSync(launcher, '@node "%~dp0echo.js" %*\r\n')
+  const values = ['plain', 'two words', '50% off', '%PATH%', 'a&b|c<d>e^f', '(x);y,z=1', 'C:\\My Tools\\', '']
+  const run = (line) => JSON.parse(execFileSync(line, { shell: true, encoding: 'utf8', windowsHide: true }))
+  assert.deepEqual(run(windowsCommandLine(process.execPath, [echo, ...values])), values)
+  assert.deepEqual(run(windowsCommandLine(launcher, values)), values)
 })
 
 test('doctor on Windows: a command in a folder with spaces (C:\\Program Files) still starts', async () => {
