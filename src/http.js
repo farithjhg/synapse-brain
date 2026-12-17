@@ -293,7 +293,8 @@ export async function handleApi(request, response, { brain, config, url, pathnam
   }
   if (pathname === '/api/feedback' && request.method === 'POST') {
     const body = await readJson(request)
-    json(response, 200, brain.feedback(body))
+    // The memory map's buttons: a person's verdict, which counts at once.
+    json(response, 200, brain.feedback(body, { byPerson: true }))
     return true
   }
   if (pathname === '/api/settings' && request.method === 'GET') {

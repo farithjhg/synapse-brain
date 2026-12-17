@@ -776,10 +776,17 @@ export class Store {
     )
   }
 
+  /** When `verdict` was last given for a fact, or null. */
+  lastFeedbackAt(neuronId, verdict) {
+    return this._q('SELECT MAX(created_at) AS at FROM feedback WHERE neuron_id = ? AND verdict = ?').get(neuronId, verdict)?.at ?? null
+  }
+
   /** Map of neuronId -> { helpful, wrong, outdated, irrelevant }. */
   feedbackCounts() {
     const counts = new Map()
     for (const row of this._q('SELECT neuron_id, verdict, COUNT(*) AS n FROM feedback GROUP BY neuron_id, verdict').all()) {
+      // Only the four verdicts count; "unconfirmed" (helpful too soon) is kept but not counted.
+      if (!['helpful', 'wrong', 'outdated', 'irrelevant'].includes(row.verdict)) continue
       const entry = counts.get(row.neuron_id) ?? { helpful: 0, wrong: 0, outdated: 0, irrelevant: 0 }
       entry[row.verdict] = row.n
       counts.set(row.neuron_id, entry)

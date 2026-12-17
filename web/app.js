@@ -1252,7 +1252,7 @@ function feedbackRow(id, query = '') {
       for (const other of row.querySelectorAll('button')) other.disabled = true
       try {
         const result = await api('api/feedback', { method: 'POST', body: JSON.stringify({ id, verdict, query }) })
-        showToast(result.proposal ? 'Thanks — queued for review' : verdict === 'irrelevant' ? 'Thanks — noted, the fact is unchanged' : verdict === 'helpful' ? 'Thanks — memory strengthened' : 'Thanks — memory weakened')
+        showToast(result.proposal ? 'Thanks — queued for review' : verdict === 'irrelevant' ? 'Thanks — noted, the fact is unchanged' : verdict === 'helpful' ? (result.counted === false ? 'Thanks — noted' : 'Thanks — memory strengthened') : 'Thanks — memory weakened')
       } catch (error) {
         showToast(error.message, 'error')
         for (const other of row.querySelectorAll('button')) other.disabled = false

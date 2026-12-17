@@ -37,6 +37,9 @@ export const DEFAULTS = {
     // taught at least this many days ago is offered as a standing rule.
     promoteAfterHelpful: 5,
     promoteAfterDays: 14,
+    // "Helpful" counts only this many minutes after the fact was taught, and
+    // once per fact in that time. 0 counts every one.
+    helpfulAfterMinutes: 60,
   },
   retrieval: {
     answerThreshold: 0.65,

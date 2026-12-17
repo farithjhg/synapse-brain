@@ -102,8 +102,13 @@ test('recall explains itself and feedback adjusts the fact', async () => {
   assert.ok(events.includes('recall'))
 
   const before = hit.neuron.strength
+  const tooSoon = brain.feedback({ id: fact.id, verdict: 'helpful' })
+  assert.equal(tooSoon.counted, false, 'helpful right after teaching does not count')
+  assert.equal(tooSoon.strength, before)
+  brain.store.updateNeuron(fact.id, { taughtAt: Date.now() - 2 * 3_600_000 })
   const good = brain.feedback({ id: fact.id, verdict: 'helpful' })
   assert.ok(good.strength > before)
+  assert.equal(good.counted, undefined)
   assert.throws(() => brain.feedback({ id: fact.id, verdict: 'meh' }), /verdict/)
   const bad = brain.feedback({ id: fact.id, verdict: 'wrong', note: 'It was a different author.' })
   assert.equal(bad.proposal.kind, 'flagged')
@@ -186,6 +191,46 @@ test('irrelevant feedback is recorded but never counts against the fact', async 
     brain.dream()
     const loss = (id, from) => 1 - brain.store.getNeuron(id).strength / from
     assert.ok(Math.abs(loss(fact.id, start.fact) - loss(other.id, start.other)) < 0.02, 'decays like a fact with no feedback')
+  } finally {
+    brain.close()
+  }
+})
+
+test('helpful counts from a later use: not right after teaching, and once per fact per hour', () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    // Found testing in Xirp: an agent remembered a fact, recalled it and marked it helpful at once.
+    const fact = brain.remember({ question: 'What is the Xirp test word?', answer: 'blue-falcon.' })
+    const start = brain.store.getNeuron(fact.id).strength
+    const own = brain.feedback({ id: fact.id, verdict: 'helpful' })
+    assert.equal(own.counted, false)
+    assert.match(own.why, /taught less than 60 minutes ago/)
+    assert.equal(brain.store.getNeuron(fact.id).strength, start, 'strength unchanged')
+    assert.equal(brain.store.feedbackCounts().get(fact.id), undefined, 'not counted toward a standing rule')
+
+    // Two hours later it counts once; again in the same hour it does not.
+    brain.store.updateNeuron(fact.id, { taughtAt: Date.now() - 2 * 3_600_000 })
+    assert.equal(brain.feedback({ id: fact.id, verdict: 'helpful' }).counted, undefined)
+    const again = brain.feedback({ id: fact.id, verdict: 'helpful' })
+    assert.equal(again.counted, false)
+    assert.match(again.why, /already marked helpful/)
+    assert.equal(brain.store.feedbackCounts().get(fact.id).helpful, 1)
+
+    // Wrong and outdated always count: a correction is never too soon.
+    const fresh = brain.remember({ question: 'Which port does staging use?', answer: '8080.' })
+    assert.equal(brain.feedback({ id: fresh.id, verdict: 'wrong' }).retired, true)
+  } finally {
+    brain.close()
+  }
+})
+
+test('helpful: brain.helpfulAfterMinutes 0 counts every one', () => {
+  const { brain } = testBrain(tempDir(), { brain: { helpfulAfterMinutes: 0 } })
+  try {
+    const fact = brain.remember({ question: 'What is the Xirp test word?', answer: 'blue-falcon.' })
+    assert.equal(brain.feedback({ id: fact.id, verdict: 'helpful' }).counted, undefined)
+    assert.equal(brain.feedback({ id: fact.id, verdict: 'helpful' }).counted, undefined)
+    assert.equal(brain.store.feedbackCounts().get(fact.id).helpful, 2)
   } finally {
     brain.close()
   }

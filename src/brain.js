@@ -2399,9 +2399,13 @@ export class Brain {
     return result
   }
 
-  /** Record helpful / wrong / outdated / irrelevant feedback on a fact. */
-  feedback(input = {}) {
-    return recordFeedback(this, input)
+  /**
+   * Record helpful / wrong / outdated / irrelevant feedback on a fact.
+   * byPerson: from the memory map, where a person clicked it, so helpful
+   * counts at once (an agent's helpful waits for a later use).
+   */
+  feedback(input = {}, { byPerson = false } = {}) {
+    return recordFeedback(this, input, { byPerson })
   }
 
   close() {

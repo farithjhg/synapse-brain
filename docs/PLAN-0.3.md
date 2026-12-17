@@ -366,6 +366,18 @@ A review of `http.js`, `cloud.js`, `secrets.js` and `credentials.js`. Fixed in 0
 
 **Tests.** Doctor on a fake home with a good entry, a missing command and a server that exits at once. The hook text stays safe to quote.
 
+## 13. Synapse inside Xirp (17 December 2026)
+
+Xirp (Spotify, public beta since August 2026, macOS) runs Claude Code, Codex, Gemini CLI, Cursor and Pi in parallel sessions, one git worktree each, and can switch the agent mid-task. Its shared context across a team needs Spotify Portal. It starts each agent with its own config, MCP included, so Synapse works there with no setup: tested with Codex (remember, then recall from memory).
+
+**Found by the test (fixed in 0.3.4):** a passphrase got past the secret check, and Codex marked a fact helpful a minute after teaching it, raising its strength. Codex's own review of this plan in the same session made the same point: trust from helpful feedback is the agent's word, not an independent confirmation, and needs the most scrutiny before it affects answers.
+
+**Still to do:**
+- Cross-agent in Xirp: teach in a Claude Code session, ask in a new Codex session (no shared history). A screenshot for the README.
+- A README line: "Works inside Xirp sessions; `init` is enough".
+- Idea: at the end of a session, offer facts for review (Xirp turns sessions into documentation; Synapse would keep only checked facts).
+- From Codex's review: measure recall on personal facts, not only ABCD, before changing thresholds; define what counts as confirmation before trust affects answers.
+
 ## Order
 
 1. **0.2.5:** the `irrelevant` verdict and the reworded hook (done). Collect a few weeks of feedback.
