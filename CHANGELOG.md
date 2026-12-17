@@ -2,10 +2,11 @@
 
 ## Unreleased
 
-Both found by testing Synapse inside Xirp (Spotify's app for running Claude Code, Codex and other agents side by side), where it worked with no setup: Xirp starts each agent with its own MCP config.
+The first two were found by testing Synapse inside Xirp (Spotify's app for running Claude Code, Codex and other agents side by side), where it worked with no setup: Xirp starts each agent with its own MCP config.
 
 - **Passphrases, secrets and PINs are refused like passwords.** "The passphrase is blue-falcon-42" was stored, and Codex itself pointed out that the secret check let it through: it only knew password, passwd, passcode, pwd, contraseña and clave. It now also knows passphrase and secret (when the value looks like one: "the secret is in 1Password" is fine), any quoted value after those words ("correct horse battery staple"), and a PIN of 4 to 8 digits ("Node pin is 22.13" is fine).
 - **An agent can't vouch for a fact it just taught.** Codex remembered a fact, recalled it and marked it helpful a minute later, which raised its strength. Helpful is the agent's own word, so it now counts only from a later use: not within an hour of the fact being taught, and once per fact per hour. Such a verdict is kept as "unconfirmed" and doesn't count toward a standing rule; the result says why (`counted: false`). Wrong and outdated count at once, and so does Helpful clicked by a person on the memory map. `brain.helpfulAfterMinutes` sets the hour; 0 counts every one.
+- **A login item from an older version gets the fix too** ([#26](https://github.com/farithjhg/synapse-brain/issues/26)). `init` only rewrote the memory map's login item (launchd plist, systemd unit, Windows Startup item) when given `--dashboard-at-login` again. A plist from before 0.3.0 kept a bare `npx`, launchd couldn't find it, and the map never started; only `dashboard.log` said so. Now `init` brings an existing login item, and the health-check timer if it's installed, up to date like the app entries. Only the flag adds one where there is none.
 
 ## 0.3.3
 

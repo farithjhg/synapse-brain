@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, sep } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { runInit, serverCommand, formatInit, hookCommand, hookReminder } from '../src/init.js'
 import { execFileSync } from 'node:child_process'
 import { loadDemo, DEMO_FACTS } from '../src/demo.js'
@@ -443,4 +443,46 @@ test('init --dashboard-at-login: a login item for each system that runs synapse 
   const plain = runInit({ home: fakeHome(), platform: 'linux', env: {}, run, server, only: ['cursor'] })
   assert.equal(loginOf(plain), undefined, 'off unless asked')
   assert.match(formatInit(plain), /--dashboard-at-login/)
+})
+
+test('init refreshes a login item an earlier init wrote, without --dashboard-at-login (#26)', () => {
+  const server = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' } }
+  const calls = []
+  const run = (bin, args) => {
+    calls.push([bin, ...args].join(' '))
+    return 'ok'
+  }
+  const options = (home, platform, extra = {}) => ({ home, platform, env: {}, run, server, only: ['cursor'], logDir: join(home, '.synapse'), uid: 501, ...extra })
+  const resultOf = (outcome, id) => outcome.results.find((result) => result.id === id)
+
+  // A plist from before 0.3.0: a bare npx, which launchd started from the Dock can't find.
+  const mac = fakeHome()
+  const plist = join(mac, 'Library', 'LaunchAgents', 'io.github.farithjhg.synapse-dashboard.plist')
+  mkdirSync(dirname(plist), { recursive: true })
+  writeFileSync(plist, '<?xml version="1.0"?>\n<plist><dict><key>ProgramArguments</key><array><string>npx</string><string>-y</string><string>synapse-brain</string><string>serve</string></array></dict></plist>\n')
+  assert.equal(resultOf(runInit(options(mac, 'darwin', { dryRun: true })), 'dashboard-login').status, 'would-replace')
+  const refreshed = runInit(options(mac, 'darwin'))
+  assert.equal(resultOf(refreshed, 'dashboard-login').status, 'replaced')
+  assert.match(readFileSync(plist, 'utf8'), /<string>\/opt\/homebrew\/bin\/npx<\/string>/)
+  assert.ok(calls.includes(`launchctl bootstrap gui/501 ${plist}`), 'reloaded, so it runs now')
+  assert.equal(resultOf(refreshed, 'doctor-timer'), undefined, 'the health check is only added with the flag')
+  assert.equal(resultOf(runInit(options(mac, 'darwin')), 'dashboard-login').status, 'unchanged')
+
+  // The same for a systemd unit, and a health-check timer that is already there.
+  const linux = fakeHome()
+  runInit(options(linux, 'linux', { dashboardAtLogin: true }))
+  const unitFile = join(linux, '.config', 'systemd', 'user', 'synapse-dashboard.service')
+  writeFileSync(unitFile, readFileSync(unitFile, 'utf8').replace('"/opt/homebrew/bin/npx"', 'npx'))
+  const newer = { ...server, command: '/usr/local/bin/npx' }
+  const linuxAgain = runInit({ ...options(linux, 'linux'), server: newer })
+  assert.equal(resultOf(linuxAgain, 'dashboard-login').status, 'replaced')
+  assert.match(readFileSync(unitFile, 'utf8'), /ExecStart="\/usr\/local\/bin\/npx"/)
+  assert.equal(resultOf(linuxAgain, 'doctor-timer').status, 'replaced', 'an installed timer follows the new command')
+
+  // Nothing is added where there was none.
+  const empty = fakeHome()
+  const plain = runInit(options(empty, 'darwin'))
+  assert.equal(resultOf(plain, 'dashboard-login'), undefined)
+  assert.equal(resultOf(plain, 'doctor-timer'), undefined)
+  assert.equal(existsSync(join(empty, 'Library', 'LaunchAgents')), false)
 })
