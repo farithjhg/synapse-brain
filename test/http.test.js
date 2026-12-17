@@ -44,6 +44,15 @@ test('dashboard and REST API', async () => {
     }).then((response) => response.json())
     assert.equal(recalled.known, true)
 
+    // A person's click on the memory map counts at once, even on a new fact.
+    const clicked = await fetch(`${http.url}/api/feedback`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ id: stored.id, verdict: 'helpful' }),
+    }).then((response) => response.json())
+    assert.equal(clicked.counted, undefined)
+    assert.equal(clicked.feedback.helpful, 1)
+
     const graph = await fetch(`${http.url}/api/graph`).then((response) => response.json())
     assert.equal(graph.nodes.length, 1)
 

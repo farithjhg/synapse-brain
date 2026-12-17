@@ -19,6 +19,13 @@ test('secrets: credentials are recognised', () => {
     'https://acme.blob.core.windows.net/c/f?sv=2022&sig=AbCdEfGhIjKlMnOpQrStUvWxYz0123456789%2Babc': 'an Azure shared access signature',
     'AZURE_OPENAI_API_KEY=3f2a9c8d7e6b5a4f3e2d1c0b9a8f7e6d': 'an API key',
     'subscription key: 0123456789abcdef0123456789abcdef': 'an API key',
+    // Found testing in Xirp: a passphrase got past the password check.
+    'the Xirp cross-agent test passphrase is blue-falcon-42': 'a password',
+    'my passphrase: "correct horse battery staple"': 'a password',
+    'api secret is Zx9!kq2Lm': 'a password',
+    'the password is "hunter two"': 'a password',
+    'the PIN is 4821': 'a PIN',
+    'PIN code: 123456': 'a PIN',
   }
   for (const [text, kind] of Object.entries(cases)) assert.equal(findSecret(text), kind, text)
 })
@@ -37,6 +44,12 @@ test('secrets: ordinary facts are not mistaken for secrets', () => {
     'The secret: always run the tests first.',
     'token: use the GitHub App, not a personal token.',
     'tokenizer: sentencepiece_model_v2_final_large',
+    'The secret is in 1Password, item "Deploy key".',
+    'The secret is consistency.',
+    'Where is the passphrase kept? In the team vault.',
+    'Node pin is 22.13 in CI.',
+    'The pin is 2 inches long.',
+    'La clave es "probar en staging".',
   ]) assert.equal(findSecret(text), null, text)
 })
 

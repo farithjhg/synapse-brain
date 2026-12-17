@@ -37,11 +37,16 @@ function luhn(digits) {
   return sum % 10 === 0
 }
 
-// "password: X" or "la clave es X". In Spanish "clave" also means "key" as
-// in "the key point" ("La clave: probar en staging"), so the value must look
-// like a password: a digit or a symbol, or mixed case past the first letter.
-const PASSWORD = /\b(?:password|passwd|passcode|pwd|contraseña|clave)\b\s*(?:is|was|es|era|=|:)\s*["'`]?([^\s"'`]{4,})/giu
+// "password: X", "the passphrase is X" or "la clave es X". In Spanish
+// "clave" also means "key" as in "the key point" ("La clave: probar en
+// staging"), and "the secret is consistency" is prose, so an unquoted value
+// must look like a password: a digit or a symbol, or mixed case past the
+// first letter. A quoted value counts whatever its shape ("correct horse
+// battery staple"), except after "clave".
+const PASSWORD = /\b(password|passwd|passcode|passphrase|pass phrase|pwd|secret|contraseña|clave)\b\s*(?:is|was|es|era|=|:)\s*(?:(["'`])([^"'`\n]{4,})\2|([^\s"'`]{4,}))/giu
 const looksLikePassword = (word) => /\d/.test(word) || /[^\p{L}\p{N}.,;:!?)]/u.test(word) || /\p{Ll}\p{Lu}/u.test(word)
+// "the PIN is 4821": digits only, so "Node pin is 22.13" (a version) passes.
+const PIN = /\bpin(?:\s*code)?\b\s*(?:is|was|es|era|=|:)\s*\d{4,8}(?![\d.,])/iu
 
 /**
  * `text` as it may be kept or shown: unchanged, or a placeholder naming the
@@ -57,7 +62,11 @@ export function withoutSecret(text) {
 export function findSecret(text) {
   const value = String(text ?? '')
   for (const [kind, pattern] of PATTERNS) if (pattern.test(value)) return kind
-  for (const match of value.matchAll(PASSWORD)) if (looksLikePassword(match[1])) return 'a password'
+  for (const match of value.matchAll(PASSWORD)) {
+    const [, keyword, , quoted, word] = match
+    if (quoted !== undefined ? keyword.toLowerCase() !== 'clave' : looksLikePassword(word)) return 'a password'
+  }
+  if (PIN.test(value)) return 'a PIN'
   for (const match of value.matchAll(/\b(?:\d[ -]?){13,19}\b/g)) {
     const digits = match[0].replace(/\D/g, '')
     // Card-shaped only (15-16 digits, card prefixes), so order and phone numbers pass.

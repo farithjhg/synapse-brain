@@ -67,10 +67,10 @@ node src/cli.js init     # connect your apps to this checkout
 
 - **It knows when it doesn't know.** Recall answers only when the best fact clearly beats every fact that gives a different answer. Otherwise it reports "uncertain" or "unknown". Memory never hands your AI a fact nobody taught it (unless you turn on the optional LLM fallback, whose answers are marked unverified). It tells your AI to ask you rather than guess; whether it does is up to the AI.
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
-- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts; irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
+- **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. Helpful counts from a later use, so an agent can't vouch for a fact it just taught (`brain.helpfulAfterMinutes`, 60); irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
 - **Each project keeps its own memory.** A fact about a project (its deploy steps, conventions, fixes) belongs to that git repository and answers only there; facts about you (preferences, people) answer everywhere. Two projects can give different answers to the same question, and a project's fact overrides a global one. See [Memory per project](#memory-per-project).
-- **It refuses secrets.** Passwords, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
+- **It refuses secrets.** Passwords and passphrases, PINs, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
 - **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
 
 ## Does it work?

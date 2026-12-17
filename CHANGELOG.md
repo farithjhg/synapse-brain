@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+Both found by testing Synapse inside Xirp (Spotify's app for running Claude Code, Codex and other agents side by side), where it worked with no setup: Xirp starts each agent with its own MCP config.
+
+- **Passphrases, secrets and PINs are refused like passwords.** "The passphrase is blue-falcon-42" was stored, and Codex itself pointed out that the secret check let it through: it only knew password, passwd, passcode, pwd, contraseña and clave. It now also knows passphrase and secret (when the value looks like one: "the secret is in 1Password" is fine), any quoted value after those words ("correct horse battery staple"), and a PIN of 4 to 8 digits ("Node pin is 22.13" is fine).
+- **An agent can't vouch for a fact it just taught.** Codex remembered a fact, recalled it and marked it helpful a minute later, which raised its strength. Helpful is the agent's own word, so it now counts only from a later use: not within an hour of the fact being taught, and once per fact per hour. Such a verdict is kept as "unconfirmed" and doesn't count toward a standing rule; the result says why (`counted: false`). Wrong and outdated count at once, and so does Helpful clicked by a person on the memory map. `brain.helpfulAfterMinutes` sets the hour; 0 counts every one.
+
 ## 0.3.3
 
 - **Node 22.13 or newer.** `node:sqlite` needs the `--experimental-sqlite` flag before 22.13, so on 22.5–22.12 Synapse failed to start with `ERR_UNKNOWN_BUILTIN_MODULE` and apps quietly ran without memory. `engines` and the docs now say 22.13, and CI tests 22.13 as well as the newest 22 and 24.

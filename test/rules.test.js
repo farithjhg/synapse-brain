@@ -14,7 +14,11 @@ function helpedFact(brain, { question, answer, scope, times = 5, ageDays = 20 })
   const old = Date.now() - ageDays * DAY
   brain.store.updateNeuron(fact.id, { taughtAt: old, createdAt: old })
   brain.invalidate()
-  for (let i = 0; i < times; i += 1) brain.feedback({ id: fact.id, verdict: 'helpful' })
+  for (let i = 0; i < times; i += 1) {
+    brain.feedback({ id: fact.id, verdict: 'helpful' })
+    // Each use on a different day: helpful counts once per fact per hour.
+    brain.store.db.prepare('UPDATE feedback SET created_at = created_at - ? WHERE neuron_id = ?').run(DAY, fact.id)
+  }
   return fact
 }
 

@@ -309,7 +309,7 @@ function applyProposal(brain, proposal, input, now) {
 // ---------------------------------------------------------------- feedback
 
 /** Record an agent's verdict on a recalled fact and adjust it. */
-export function feedback(brain, input = {}) {
+export function feedback(brain, input = {}, { byPerson = false } = {}) {
   const store = brain.store
   const id = String(input.id ?? '')
   const verdict = String(input.verdict ?? '')
@@ -320,7 +320,14 @@ export function feedback(brain, input = {}) {
   // A note or query is checked whole, before it is cut, so no half of a key slips through.
   const note = withoutSecret(input.note).slice(0, 2000)
   const query = withoutSecret(input.query).slice(0, 2000)
-  store.addFeedback({ id: newId('f'), neuronId: id, verdict, note, query, createdAt: now })
+  // "Helpful" is the agent's own word, so it only counts as a confirmation
+  // from a later use: not right after the fact was taught (an agent that
+  // remembers, recalls and approves its own fact confirms nothing), and once
+  // per fact per window (one task recalling the same fact again is one use).
+  // It is still kept, as "unconfirmed", to show the fact was used. A person's
+  // click on the memory map is a confirmation and counts at once.
+  const unconfirmed = verdict === 'helpful' && !byPerson ? helpfulTooSoon(brain, neuron, now) : null
+  store.addFeedback({ id: newId('f'), neuronId: id, verdict: unconfirmed ? 'unconfirmed' : verdict, note, query, createdAt: now })
 
   // A fact marked outdated or wrong leaves recall at once (unless the policy
   // only lowers its weight). It is retired as it was, so restoring it brings
@@ -328,7 +335,9 @@ export function feedback(brain, input = {}) {
   const retiring = (verdict === 'outdated' && policy(brain.config, 'staleness') !== 'discard')
     || (verdict === 'wrong' && policy(brain.config, 'wrongFeedback') !== 'discard')
   let patch
-  if (verdict === 'helpful') {
+  if (unconfirmed) {
+    patch = null
+  } else if (verdict === 'helpful') {
     patch = { strength: clamp(neuron.strength + 0.12 * (1 - neuron.strength)), confidence: clamp(neuron.confidence + 0.05) }
   } else if (verdict === 'irrelevant' || retiring) {
     // Irrelevant: the fact may well be right; it was recalled for a task that
@@ -366,9 +375,26 @@ export function feedback(brain, input = {}) {
     verdict,
     feedback: counts,
     strength: Number((patch?.strength ?? neuron.strength).toFixed(3)),
+    ...(unconfirmed ? { counted: false, why: unconfirmed } : {}),
     proposal,
     ...(retired ? { retired: true, historyId: retired.id, note: 'Out of recall now; kept as history.' } : {}),
   }
+}
+
+/** Why a helpful verdict does not count yet, or null when it does. */
+function helpfulTooSoon(brain, neuron, now) {
+  const minutes = Math.max(0, Number(brain.config.brain.helpfulAfterMinutes ?? 60))
+  const window = minutes * 60_000
+  if (!window) return null
+  const taught = neuron.taughtAt ?? neuron.createdAt ?? 0
+  if (now - taught < window) {
+    return `Not counted: this fact was taught less than ${minutes} minutes ago. Helpful counts from a later use, so an agent can't confirm a fact it just taught.`
+  }
+  const last = brain.store.lastFeedbackAt(neuron.id, 'helpful')
+  if (last && now - last < window) {
+    return `Not counted: this fact was already marked helpful in the last ${minutes} minutes. It counts once per use, not once per recall.`
+  }
+  return null
 }
 
 /** Score multiplier from feedback: facts marked wrong more than helpful rank lower. Irrelevant does not count. */
