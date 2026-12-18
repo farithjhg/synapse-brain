@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.4
 
 The first two were found by testing Synapse inside Xirp (Spotify's app for running Claude Code, Codex and other agents side by side), where it worked with no setup: Xirp starts each agent with its own MCP config.
 
