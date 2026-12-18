@@ -10,7 +10,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFil
 import { homedir } from 'node:os'
 import { delimiter, dirname, join, sep } from 'node:path'
 import { ROOT, synapseHome } from './config.js'
-import { setupAutostart, setupDoctorTimer } from './autostart.js'
+import { autostartPlan, doctorTimerPlan, setupAutostart, setupDoctorTimer } from './autostart.js'
 
 /** The npm package name, from package.json, so a rename can't leave init behind. */
 export const PACKAGE_NAME = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')).name
@@ -484,37 +484,26 @@ export function runInit(options = {}) {
       results.push({ id: `${client.id}-hook`, name: client.hook.label, ...outcome, ...(fresh && client.hook.trust ? { detail: `${outcome.detail} (${client.hook.trust})` } : {}) })
     }
   }
-  if (dashboardAtLogin) {
-    results.push({
-      id: 'dashboard-login',
-      name: 'Memory map',
-      ...setupAutostart({
-        server,
-        home: options.home ?? homedir(),
-        platform: options.platform ?? process.platform,
-        env: options.env ?? process.env,
-        logDir: options.logDir ?? synapseHome(),
-        uid: options.uid,
-        dryRun,
-        run,
-      }),
-    })
-    // A server that dies after a Node or system update, with nobody looking,
-    // is found by a check on a timer, which shows on the memory map.
-    results.push({
-      id: 'doctor-timer',
-      name: 'Health check',
-      ...setupDoctorTimer({
-        server,
-        home: options.home ?? homedir(),
-        platform: options.platform ?? process.platform,
-        env: options.env ?? process.env,
-        logDir: options.logDir ?? synapseHome(),
-        uid: options.uid,
-        dryRun,
-        run,
-      }),
-    })
+  // The login items are refreshed like the app entries: a plist or unit an
+  // earlier init wrote (before 0.3.0, with a bare `npx` launchd can't find)
+  // is brought up to date without --dashboard-at-login. Only that flag adds
+  // one where there is none.
+  const login = {
+    server,
+    home: options.home ?? homedir(),
+    platform: options.platform ?? process.platform,
+    env: options.env ?? process.env,
+    logDir: options.logDir ?? synapseHome(),
+    uid: options.uid,
+  }
+  const installed = (plan) => Boolean(plan) && (plan.files ?? [plan]).some(({ file }) => existsSync(file))
+  if (dashboardAtLogin || installed(autostartPlan(login))) {
+    results.push({ id: 'dashboard-login', name: 'Memory map', ...setupAutostart({ ...login, dryRun, run }) })
+  }
+  // A server that dies after a Node or system update, with nobody looking,
+  // is found by a check on a timer, which shows on the memory map.
+  if (dashboardAtLogin || installed(doctorTimerPlan(login))) {
+    results.push({ id: 'doctor-timer', name: 'Health check', ...setupDoctorTimer({ ...login, dryRun, run }) })
   }
   return { server, results }
 }
