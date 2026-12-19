@@ -26,10 +26,14 @@ const MAX_TEXT = 600
 
 // Words that carry no topic, in English and Spanish, stemmed like the hints
 // themselves ("Use case:" must not match every question that says "use").
-const NO_TOPIC = wordTokens(
-  'use uses used using case cases idea ideas tip tips next step steps could would should also maybe need want make get like way thing things work works ' +
+// Each half stemmed in its own language.
+const NO_TOPIC = new Set([
+  ...wordTokens('use uses used using case cases idea ideas tip tips next step steps could would should also maybe need want make get like way thing things work works', { spanish: false }),
+  ...wordTokens(
     'de la el los las un una unos unas y o u e en con para por al del mi mis tu tus su sus que qué como cómo es son se lo le les me nos este esta esto estos estas ese esa eso hay muy más mas pero sin sobre entre cuando donde dónde cual cuál ya no si sí hacer hago puedo puede caso casos uso usos idea siguiente paso pasos',
-)
+    { spanish: true },
+  ),
+])
 
 const topicWords = (text) => new Set([...wordTokens(text)].filter((token) => !NO_TOPIC.has(token)))
 

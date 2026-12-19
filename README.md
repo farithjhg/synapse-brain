@@ -52,7 +52,7 @@ Synapse runs while an agent app has it open, and the memory map at http://127.0.
 Claude Code also gets three hooks in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), so memory doesn't depend on the agent remembering to use it:
 
 - **Recall with each message** (`synapse hook prompt`). It searches memory with your message and puts what it finds in front of Claude: the fact that answers it, the next step the last session left (on a session's first message) and the hints that fit. It prints nothing when memory has nothing, and skips short follow-ups ("ok", "thanks"). It runs keyword recall only, in about 150 ms: installed through npx, the hooks start node directly on npx's cached copy of Synapse, since starting npx takes most of a second. If that copy is deleted (say, with the npm cache), rerun `init`; `synapse doctor` tells you.
-- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no hint since, it holds the stop once and asks Claude to leave one: what was done and what comes next. In a git repository it sees the changes on disk, made by any tool or script, and names them; elsewhere it reads them from the session's commands. Never twice in a row, and at most once every 30 minutes per session.
+- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no next step since (a tip or an idea doesn't count), it holds the stop once and asks Claude to leave one: what was done and what comes next. In a git repository it sees the changes on disk, made by any tool or script, and names them; elsewhere it reads them from the session's commands. Never twice in a row, and at most once every 30 minutes per session.
 - **The reminder** (a plain `echo`), kept apart in case Node can't start.
 
 Your other settings and hooks are kept, and `--no-hook` skips all three. `synapse doctor` checks that they are there and current, and that the recall hook starts. Codex gets the reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
@@ -89,7 +89,7 @@ Measured on [ABCD](https://github.com/asappresearch/abcd), a public customer-sup
 | Keywords only | 6% | 77% | 52% |
 | With local embeddings (Ollama + EmbeddingGemma) | 57% | **86%** | 67% |
 
-**Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row).
+**Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row). Keyword recall also reads Spanish (filler words, word forms, accents): `scripts/spanish-recall-eval.mjs` measures it next to the same questions in English. Across languages, a Spanish question about a fact stored in English, it needs embeddings.
 
 **Speed** (`scripts/scale-bench.mjs`, synthetic facts, one laptop core):
 

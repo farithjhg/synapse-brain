@@ -74,9 +74,22 @@ test('stop hook: asks once for a next step after files changed with no hint sinc
   assert.equal(fresh([toolUse('Edit'), toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' })]), null, 'a hint after the work: nothing to ask')
   assert.equal(fresh([toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' }), toolUse('Edit')]).decision, 'block', 'work after the last hint')
   assert.equal(fresh([toolUse('Edit'), toolUse('mcp__synapse__hint', { action: 'list' })]).decision, 'block', 'listing is not leaving one')
+  // Seen in a real session: it resolved the old next step and left an idea, but no new next step.
+  assert.equal(fresh([toolUse('Edit'), toolUse('mcp__synapse__hint', { action: 'resolve', id: 't_1', status: 'done' }), toolUse('mcp__synapse__hint', { kind: 'idea', text: 'x' })]).decision, 'block', 'an idea or a tip is not where to start')
+  assert.equal(fresh([toolUse('Edit'), toolUse('mcp__synapse__hint', { kind: 'tip', text: 'x' }), toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' })]), null, 'a next step with a tip')
   assert.equal(fresh([toolUse('Bash', { command: 'git commit -m x' })]).decision, 'block', 'a commit is work')
   assert.equal(fresh([toolUse('Bash', { command: "sed -i 's/a/b/' src/app.js" })]).decision, 'block', 'a file changed through the shell is work')
   assert.equal(fresh([toolUse('Bash', { command: 'npm test 2>&1 | tail -5' })]), null, 'running tests is not')
+  // Claude Code records the session's tools: a session where Synapse failed to
+  // start, or isn't set up, can't leave a hint, so its stop is not held.
+  const delta = (fields) => line({ type: 'attachment', attachment: { type: 'deferred_tools_delta', addedNames: [], removedNames: [], ...fields } })
+  const withHint = delta({ addedNames: ['Monitor', 'mcp__synapse__hint', 'mcp__synapse__recall'] })
+  assert.equal(fresh([withHint, toolUse('Write', { file_path: 'a' })]).decision, 'block', 'Synapse connected')
+  assert.equal(fresh([delta({ addedNames: ['Monitor'], failedMcpServers: [{ name: 'synapse', errorCode: 'ENOENT' }] }), toolUse('Write', { file_path: 'a' })]), null, 'Synapse failed to start')
+  assert.equal(fresh([delta({ addedNames: ['Monitor'] }), toolUse('Write', { file_path: 'a' })]), null, 'no Synapse in this session')
+  assert.equal(fresh([withHint, delta({ removedNames: ['mcp__synapse__hint'] }), toolUse('Write', { file_path: 'a' })]), null, 'Synapse went away')
+  assert.equal(fresh([withHint, delta({ removedNames: ['mcp__synapse__hint'] }), delta({ readdedNames: ['mcp__synapse__hint'] }), toolUse('Write', { file_path: 'a' })]).decision, 'block', 'and came back')
+  assert.match(fresh([withHint, toolUse('Write', { file_path: 'a' })]).reason, /without a word about it to the user/)
   assert.equal(stopHook({ session_id: 'x' }, { stateDir }), null, 'no transcript')
   assert.equal(stopHook({ session_id: 'x', transcript_path: '/missing' }, { stateDir }), null, 'unreadable transcript')
 })
