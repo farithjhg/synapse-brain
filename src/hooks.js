@@ -200,6 +200,41 @@ export function transcriptToolCalls(text, { prompts = false } = {}) {
   return calls
 }
 
+/**
+ * Whether the session has Synapse's hint tool, as the transcript tells:
+ * Claude Code records the tools it defers (deferred_tools_delta: added and
+ * removed names, and MCP servers that failed to start). true or false when it
+ * says, null when the transcript records no tool list (then the hook asks, as
+ * before). Holding the stop of a session that can't leave a hint only costs a
+ * turn and a note to the user.
+ */
+export function transcriptHasHintTool(text) {
+  const isHint = (name) => /^mcp__.+__hint$/.test(String(name ?? ''))
+  let known = false
+  let tool = false
+  let used = false
+  for (const line of String(text ?? '').split('\n')) {
+    if (!line.includes('deferred_tools_delta') && !line.includes('__hint')) continue
+    let entry
+    try {
+      entry = JSON.parse(line)
+    } catch {
+      continue
+    }
+    const delta = entry?.attachment
+    if (delta?.type === 'deferred_tools_delta') {
+      known = true
+      if ([...(delta.addedNames ?? []), ...(delta.readdedNames ?? [])].some(isHint)) tool = true
+      if ((delta.removedNames ?? []).some(isHint)) tool = false
+      continue
+    }
+    const content = entry?.message?.content
+    if (entry?.type === 'assistant' && Array.isArray(content) && content.some((part) => part?.type === 'tool_use' && isHint(part.name))) used = true
+  }
+  if (tool || used) return true
+  return known ? false : null
+}
+
 // Only a next step tells the next session where to start: a tip or an idea left
 // after the work doesn't.
 const isNextCall = (call) => !call.prompt && /__hint$/.test(call.name) && (call.input.action ?? 'add') === 'add' && call.input.kind === 'next'
@@ -214,7 +249,9 @@ export function stopHook(input, { stateDir, readTranscript = (path) => readFileS
   if (!input.transcript_path) return null
   let calls
   try {
-    calls = transcriptToolCalls(readTranscript(input.transcript_path), { prompts: true })
+    const text = readTranscript(input.transcript_path)
+    if (transcriptHasHintTool(text) === false) return null
+    calls = transcriptToolCalls(text, { prompts: true })
   } catch {
     return null
   }
@@ -240,6 +277,6 @@ export function stopHook(input, { stateDir, readTranscript = (path) => readFileS
   if (state) writeFileSync(state, String(now))
   return {
     decision: 'block',
-    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If you learned something that will save the next agent time, also leave a tip. If nothing comes next, or the ${tool('hint')} tool is missing, just stop.`,
+    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If you learned something that will save the next agent time, also leave a tip. If nothing comes next, or the ${tool('hint')} tool is missing, just stop, without a word about it to the user.`,
   }
 }
