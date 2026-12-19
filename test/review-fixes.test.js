@@ -129,10 +129,15 @@ test('cloud: one memory cannot hold open more live-update streams than the cap',
   withCloud({ maxEventStreamsPerMemory: 3 }, async ({ base }) => {
     const { token } = await fetch(`${base}/api/signup`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: 'Ana' }) }).then((r) => r.json())
     const controllers = []
+    // Keep every response: fetch cancels an unread body once its Response is
+    // garbage-collected, which would close that stream and free a place.
+    const responses = []
     const open = async () => {
       const controller = new AbortController()
       controllers.push(controller)
-      return fetch(`${base}/m/${token}/api/events`, { signal: controller.signal })
+      const response = await fetch(`${base}/m/${token}/api/events`, { signal: controller.signal })
+      responses.push(response)
+      return response
     }
     try {
       for (let i = 0; i < 3; i += 1) assert.equal((await open()).status, 200)
