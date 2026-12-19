@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { windowsCommandLine } from './winshell.js'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, sep } from 'node:path'
+import { delimiter, dirname, join, posix, sep, win32 } from 'node:path'
 import { ROOT, synapseHome } from './config.js'
 import { autostartPlan, doctorTimerPlan, setupAutostart, setupDoctorTimer } from './autostart.js'
 
@@ -396,19 +396,41 @@ export const isSynapseRunHook = (hook, kind) => typeof hook?.command === 'string
  * Synapse (`server`, from serverCommand): this checkout's cli.js, or npx,
  * with the PATH saved for it. Claude Code runs hooks in sh (Git Bash on
  * Windows). null when a path can't be quoted safely; the reminder still works.
+ *
+ * npx takes most of a second to start, on every message, so when init runs
+ * from an installed package (npx's cache or node_modules) the hook runs that
+ * package's cli.js with node directly, about 100 ms. Rerunning init with
+ * @latest updates that copy in place. In sh, if the copy is gone (the npm
+ * cache was cleared), the hook falls back to npx; Windows, where the hook may
+ * run in PowerShell, gets node alone, and doctor says when the copy is gone.
  */
-export function hookRunCommand(server, kind) {
+export function hookRunCommand(server, kind, { root = ROOT, platform = process.platform, exists = existsSync } = {}) {
   if (!server?.command || !Array.isArray(server.args) || server.args.at(-1) !== 'mcp') return null
   const viaNpx = /(^|[\\/])npx(\.cmd)?$/i.test(server.command)
   // PowerShell (Windows without Git Bash) can't start a quoted path: a Windows node runs bare.
   const command = /^[a-z]:\\/i.test(server.command) && /node(\.exe)?$/i.test(server.command) ? 'node' : server.command
   // npx would ask the registry on every message; the cached package will do.
   const parts = [command, ...(viaNpx ? ['--prefer-offline'] : []), ...server.args.slice(0, -1), 'hook', kind]
+  const unsafe = (part) => /["`$\n]/.test(part)
   // Inside double quotes sh still expands $ and ` and ends at ": refuse those.
-  if ([...parts, server.env?.PATH ?? ''].some((part) => /["`$\n]/.test(part))) return null
+  if ([...parts, server.env?.PATH ?? ''].some(unsafe)) return null
   const quote = (part) => (/^[\w@./:=+-]+$/.test(part) ? part : `"${part}"`)
   const path = server.env?.PATH ? `PATH=${quote(server.env.PATH)} ` : ''
+  const cli = viaNpx && /[\\/](_npx|node_modules)[\\/]/.test(root) ? (platform === 'win32' ? win32 : posix).join(root, 'src', 'cli.js') : null
+  if (cli && exists(cli) && !unsafe(cli)) {
+    const direct = `node ${quote(cli)} hook ${kind}`
+    if (platform === 'win32') return direct
+    return `[ -f ${quote(cli)} ] && ${path}${direct} || ${path}${parts.map(quote).join(' ')}`
+  }
   return `${path}${parts.map(quote).join(' ')}`
+}
+
+/** The package copy a hook runs directly (see hookRunCommand), or null. */
+export function hookCliPath(command) {
+  const match = /node ("[^"]+cli\.js"|\S+cli\.js) hook (?:prompt|stop)/.exec(String(command ?? ''))
+  if (!match) return null
+  const path = match[1].replace(/^"|"$/g, '')
+  return /[\\/](_npx|node_modules)[\\/]/.test(path) ? path : null
 }
 
 /**

@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
-import { runInit, serverCommand, formatInit, hookCommand, hookReminder, hookRunCommand } from '../src/init.js'
+import { runInit, serverCommand, formatInit, hookCliPath, hookCommand, hookReminder, hookRunCommand } from '../src/init.js'
 import { execFileSync } from 'node:child_process'
 import { loadDemo, DEMO_FACTS } from '../src/demo.js'
 import { tempDir, testBrain } from './helpers.js'
@@ -329,6 +329,38 @@ test('hookRunCommand: quotes paths for sh, runs a Windows node bare, refuses wha
   assert.equal(hookRunCommand({ command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] }, 'stop'), 'npx --prefer-offline -y synapse-brain hook stop')
   assert.equal(hookRunCommand({ command: '/home/$USER/node', args: ['cli.js', 'mcp'] }, 'stop'), null)
   assert.equal(hookRunCommand({ command: 'node', args: ['cli.js', 'serve'] }, 'stop'), null)
+})
+
+test('hookRunCommand: installed through npx, the hook runs the cached cli.js with node, and falls back to npx in sh', () => {
+  const npx = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin' } }
+  const root = '/Users/ana/.npm/_npx/abc/node_modules/synapse-brain'
+  const cli = `${root}/src/cli.js`
+  assert.equal(
+    hookRunCommand(npx, 'prompt', { root, platform: 'darwin', exists: () => true }),
+    `[ -f ${cli} ] && PATH=/opt/homebrew/bin:/usr/bin node ${cli} hook prompt || PATH=/opt/homebrew/bin:/usr/bin /opt/homebrew/bin/npx --prefer-offline -y synapse-brain hook prompt`,
+  )
+  const winRoot = 'C:\\Users\\Ana Ruiz\\AppData\\Local\\npm-cache\\_npx\\abc\\node_modules\\synapse-brain'
+  assert.equal(hookRunCommand({ command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] }, 'stop', { root: winRoot, platform: 'win32', exists: () => true }), `node "${winRoot}\\src\\cli.js" hook stop`)
+  // No copy to run (or a checkout, not a package): npx as before.
+  assert.equal(hookRunCommand(npx, 'stop', { root, platform: 'darwin', exists: () => false }), 'PATH=/opt/homebrew/bin:/usr/bin /opt/homebrew/bin/npx --prefer-offline -y synapse-brain hook stop')
+  assert.equal(hookRunCommand(npx, 'stop', { root: '/work/synapse', platform: 'darwin', exists: () => true }), 'PATH=/opt/homebrew/bin:/usr/bin /opt/homebrew/bin/npx --prefer-offline -y synapse-brain hook stop')
+  assert.equal(hookCliPath(hookRunCommand(npx, 'prompt', { root, platform: 'darwin', exists: () => true })), cli)
+  assert.equal(hookCliPath(`node "${winRoot}\\src\\cli.js" hook stop`), `${winRoot}\\src\\cli.js`)
+  assert.equal(hookCliPath('node /work/synapse/src/cli.js hook prompt'), null)
+  assert.equal(hookCliPath('npx --prefer-offline -y synapse-brain hook prompt'), null)
+})
+
+test('hookRunCommand: the sh command runs the copy, and npx once the copy is gone', { skip: process.platform === 'win32' }, () => {
+  const dir = tempDir()
+  const root = join(dir, '_npx', 'abc', 'node_modules', 'synapse-brain')
+  mkdirSync(join(root, 'src'), { recursive: true })
+  writeFileSync(join(root, 'src', 'cli.js'), "process.stdout.write('copy ' + process.argv.slice(2).join(' '))\n")
+  const fakeNpx = join(dir, 'npx')
+  writeFileSync(fakeNpx, '#!/bin/sh\necho "npx $*"\n', { mode: 0o755 })
+  const command = hookRunCommand({ command: fakeNpx, args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: `${dirname(process.execPath)}:/usr/bin:/bin` } }, 'prompt', { root, platform: process.platform })
+  assert.equal(execFileSync('sh', ['-c', command], { encoding: 'utf8' }), 'copy hook prompt')
+  rmSync(root, { recursive: true })
+  assert.equal(execFileSync('sh', ['-c', command], { encoding: 'utf8' }).trim(), 'npx --prefer-offline -y synapse-brain hook prompt')
 })
 
 test('init: the hook is skipped with --no-hook and on dry runs; invalid settings.json is never touched', () => {

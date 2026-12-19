@@ -82,7 +82,7 @@ Written 10 December 2026, after reading Ownpast 0.8.0's code next to ours. Ownpa
 
 **Decision before building.** Measure, on a real memory, how often confident matches turn out irrelevant. Make `recall` the default hook only if that rate is low (under about 1 in 5).
 
-**Done in 0.4.0, differently in three ways.** The recall hook is on by default, next to the reminder, because fresh sessions with it did what was asked of memory in 16 of 16 tasks; the irrelevant rate on a real memory was not measured first. Hook recalls are logged with the client `claude-code hook` (`stats` → `activity.byClient`) rather than `source: 'hook'`, so that rate can now be read from `irrelevant` feedback on them. A `Stop` hook was added too, which asks for a next step when a session changed files. Timed at about 150 ms on a small memory; the 1,000-fact timing is still to do.
+**Done in 0.4.0, differently in three ways.** The recall hook is on by default, next to the reminder, because fresh sessions with it did what was asked of memory in 16 of 16 tasks; the irrelevant rate on a real memory was not measured first. Hook recalls are logged with the client `claude-code hook` (`stats` → `activity.byClient`) rather than `source: 'hook'`, so that rate can now be read from `irrelevant` feedback on them. A `Stop` hook was added too, which asks for a next step when a session changed files. Starting Node was cheap (about 100 ms) but starting npx was not (0.7 to 1.1 s), so an npx install runs the cached package's cli.js with node directly, not the HTTP API. Timed at about 120 to 150 ms on a small memory; the 1,000-fact timing is still to do.
 
 ## 4. Trust that grows when a fact proves right
 

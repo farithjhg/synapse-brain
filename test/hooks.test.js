@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Brain } from '../src/brain.js'
@@ -122,6 +122,16 @@ test('doctor: Claude Code hooks missing, old, broken or fine', async () => {
   // The run itself is faked, so this holds on Windows too, where doctor runs no sh.
   const broken = await checkClaudeHooks(file, { platform: 'linux', runHook: async () => ({ code: 127, error: 'sh: node: not found' }) })
   assert.match(broken.detail, /doesn't start: sh: node: not found/)
+  // The copy the hooks run directly went with the npm cache.
+  const copy = '/home/ana/.npm/_npx/abc/node_modules/synapse-brain/src/cli.js'
+  const cached = JSON.parse(readFileSync(file, 'utf8'))
+  cached.hooks.UserPromptSubmit.at(-1).hooks[0].command = `[ -f ${copy} ] && node ${copy} hook prompt || npx --prefer-offline -y synapse-brain hook prompt`
+  writeFileSync(file, JSON.stringify(cached))
+  const gone = await checkClaudeHooks(file, { platform: 'linux', runHook: ok, exists: () => false })
+  assert.equal(gone.status, 'fail')
+  assert.match(gone.detail, /copy of Synapse is gone .*fall back to npx/)
+  assert.equal((await checkClaudeHooks(file, { platform: 'linux', runHook: ok, exists: () => true })).status, 'ok')
+  setupClaudeHook({ file, server: { command: process.execPath, args: [CLI, 'mcp'] } })
   // For real: the command init wrote starts and exits 0.
   if (process.platform !== 'win32') assert.equal((await checkClaudeHooks(file)).status, 'ok')
 })

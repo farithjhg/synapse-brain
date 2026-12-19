@@ -15,7 +15,7 @@ import { windowsCommandLine } from './winshell.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { hookReminder, isSynapseHook, isSynapseRunHook, knownClients, readEntry } from './init.js'
+import { hookCliPath, hookReminder, isSynapseHook, isSynapseRunHook, knownClients, readEntry } from './init.js'
 import { readAutostart } from './autostart.js'
 
 /** The PATH macOS and Linux desktops give apps opened from the Dock or a menu. */
@@ -245,7 +245,7 @@ function defaultRunHook(command, input, timeout = 10000) {
  * prompt hook starts: the reminder, the recall with each message, and the
  * next step asked for before a session that changed files stops.
  */
-export async function checkClaudeHooks(file, { platform = process.platform, runHook = defaultRunHook } = {}) {
+export async function checkClaudeHooks(file, { platform = process.platform, runHook = defaultRunHook, exists = existsSync } = {}) {
   const base = { id: 'claude-hooks', name: 'Claude Code hooks' }
   let settings
   try {
@@ -261,6 +261,12 @@ export async function checkClaudeHooks(file, { platform = process.platform, runH
   if (missing.length) return { ...base, status: 'fail', detail: `missing: ${missing.join(', ')}; memory depends on the agent remembering to use it`, fix: FIX }
   if (!reminder.command.includes(hookReminder().slice(0, 60)) || !reminder.command.includes('hint')) {
     return { ...base, status: 'fail', detail: 'from an older version: the reminder says nothing about hints', fix: FIX }
+  }
+  // The package copy the hooks run with node directly can go with the npm cache.
+  const copy = [prompt, stop].map((hook) => hookCliPath(hook.command)).find((path) => path && !exists(path))
+  if (copy) {
+    const effect = platform === 'win32' ? "the hooks don't run" : 'they fall back to npx, about a second per message'
+    return { ...base, status: 'fail', detail: `the hooks' copy of Synapse is gone (${copy}): ${effect}`, fix: FIX }
   }
   // An empty prompt opens no memory: this only checks that the command starts.
   if (platform !== 'win32') {
