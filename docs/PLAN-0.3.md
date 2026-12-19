@@ -55,7 +55,7 @@ Written 10 December 2026, after reading Ownpast 0.8.0's code next to ours. Ownpa
 
 **Size.** The largest of the three items: a database migration, changes to `remember`, recall and the review checks, the dashboard, and docs.
 
-## 3. A hook that adds the matching facts, not just a reminder
+## 3. A hook that adds the matching facts, not just a reminder (done in 0.4.0)
 
 **Problem.** The 0.2.4 hook reminds Claude to recall, but Claude still decides whether to. Ownpast goes further: its hooks put opened memories into the context and block reading memory any other way. Their data also shows the cost of recalling too much: 123 of their 151 "irrelevant" judgements were memories opened for a step the task never reached.
 
@@ -81,6 +81,8 @@ Written 10 December 2026, after reading Ownpast 0.8.0's code next to ours. Ownpa
 - It finishes under a set time on a memory of about 1,000 facts.
 
 **Decision before building.** Measure, on a real memory, how often confident matches turn out irrelevant. Make `recall` the default hook only if that rate is low (under about 1 in 5).
+
+**Done in 0.4.0, differently in three ways.** The recall hook is on by default, next to the reminder, because fresh sessions with it did what was asked of memory in 16 of 16 tasks; the irrelevant rate on a real memory was not measured first. Hook recalls are logged with the client `claude-code hook` (`stats` → `activity.byClient`) rather than `source: 'hook'`, so that rate can now be read from `irrelevant` feedback on them. A `Stop` hook was added too, which asks for a next step when a session changed files. Timed at about 150 ms on a small memory; the 1,000-fact timing is still to do.
 
 ## 4. Trust that grows when a fact proves right
 
