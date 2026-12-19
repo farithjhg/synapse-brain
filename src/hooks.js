@@ -9,7 +9,8 @@ import { join } from 'node:path'
  *   step the last session left (on a session's first message) and the hints
  *   that fit. Claude Code adds that output to the context, so the agent gets
  *   it whether or not it calls recall.
- * - `synapse hook stop` (Stop): when the session changed files and left no
+ * - `synapse hook stop` (Stop): when the session changed files (with an
+ *   editing tool, or a shell command that writes, see shellChangesFiles) and left no
  *   hint since, it holds the stop once and asks the agent to leave a next
  *   step. At most once per `stopEveryMinutes` per session, never twice in a
  *   row (Claude Code's stop_hook_active), so it can't loop.
@@ -20,7 +21,25 @@ import { join } from 'node:path'
 const SHORT_PROMPT_WORDS = 4
 const STOP_EVERY_MINUTES = 30
 // Tools that change the project: work worth a breadcrumb.
-const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit'])
+const WORK_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'apply_patch'])
+
+// Shell commands that change files. A heuristic: a false match costs one
+// extra ask (at most every 30 minutes); a miss lets a session stop with no
+// next step. Reads, listings, tests and builds don't count.
+const SHELL_WRITES = [
+  /\b(?:sed|perl|ruby)\s+(?:-\S+\s+)*-[a-zA-Z]*i/, // in-place edits (-i, -i.bak, -pi)
+  /(?:^|[;&|(]|\s)(?:tee|touch|mkdir|rm|rmdir|mv|cp|ln|truncate|patch|apply_patch|dd)\s/,
+  /\bgit\s+(?:commit|apply|am|mv|rm|restore|merge|rebase|cherry-pick|revert|stash\s+(?:pop|apply)|checkout\s+(?:\S+\s+)?--\s)/,
+  /\b(?:npm|pnpm|yarn)\s+(?:install|i|add|remove|uninstall|version)\b/,
+  // A redirect into a file: > or >>, not a fd duplication (2>&1), not /dev/null, not => or ->.
+  /(?:^|[^\d=>&-])>>?\s*(?!&|\/dev\/null)[\w./~"'$-]/,
+]
+
+/** Whether a shell command changes files, as far as its text shows. */
+export function shellChangesFiles(command) {
+  const text = String(command ?? '')
+  return SHELL_WRITES.some((pattern) => pattern.test(text))
+}
 
 const words = (text) => String(text ?? '').trim().split(/\s+/).filter(Boolean).length
 
@@ -103,7 +122,7 @@ export function transcriptToolCalls(text) {
 }
 
 const isHintCall = (call) => /__hint$/.test(call.name) && (call.input.action ?? 'add') === 'add'
-const isWork = (call) => WORK_TOOLS.has(call.name) || (call.name === 'Bash' && /\bgit\s+commit\b/.test(String(call.input.command ?? '')))
+const isWork = (call) => WORK_TOOLS.has(call.name) || (call.name === 'Bash' && shellChangesFiles(call.input.command))
 
 /**
  * Stop: hold the stop once when the session changed files and left no hint

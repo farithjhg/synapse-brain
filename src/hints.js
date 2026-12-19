@@ -87,10 +87,11 @@ export function listHints(brain, input = {}, { ago, scope }) {
 }
 
 /** Say what became of a hint: adopted, dropped, done (or open again). */
-export function resolveHint(brain, input = {}, { ago }) {
+/** Resolve a hint of this project or a global one; another project's hint reads as missing. */
+export function resolveHint(brain, input = {}, { ago, scope = '' }) {
   const id = String(input.id ?? '').trim()
   const hint = id && brain.store.getHint(id)
-  if (!hint) throw new Error(`no hint ${id}`)
+  if (!hint || (hint.scope !== '' && hint.scope !== scope)) throw new Error(`no hint ${id} in this project`)
   const status = String(input.status ?? '').trim()
   if (!HINT_STATUSES.includes(status)) throw new Error(`status must be one of ${HINT_STATUSES.join(', ')}`)
   const note = clean(input.note, MAX_TEXT)

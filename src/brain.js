@@ -712,7 +712,8 @@ export class Brain {
     const scope = input.scope === 'global' ? '' : (this._projectOf(input) ?? '')
     if (action === 'add') return addHint(this, input, { ago, scope })
     if (action === 'list') return listHints(this, input, { ago, scope })
-    if (action === 'resolve') return resolveHint(this, input, { ago })
+    // The project's hints and the global ones: a global scope doesn't widen it.
+    if (action === 'resolve') return resolveHint(this, input, { ago, scope: this._projectOf(input) ?? '' })
     throw new Error('hint action must be add, list or resolve')
   }
 

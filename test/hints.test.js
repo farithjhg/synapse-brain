@@ -129,3 +129,19 @@ test(
     }
   },
 )
+
+test(
+  'resolve stays in the project: another project\'s hint reads as missing, a global one can be resolved',
+  withBrain(async (brain) => {
+    const elsewhere = brain.hint({ kind: 'idea', text: 'Use case: another project idea.', project: '/work/other-project' })
+    assert.throws(() => brain.hint({ action: 'resolve', id: elsewhere.hint.id, status: 'dropped' }), /no hint t_\w+ in this project/)
+    assert.throws(() => brain.hint({ action: 'resolve', id: elsewhere.hint.id, status: 'dropped', scope: 'global' }), /in this project/, 'scope global does not widen it')
+    assert.equal(brain.store.getHint(elsewhere.hint.id).status, 'open', 'left untouched')
+    // From that project it resolves.
+    assert.equal(brain.hint({ action: 'resolve', id: elsewhere.hint.id, status: 'dropped', project: '/work/other-project' }).hint.status, 'dropped')
+
+    const global = brain.hint({ kind: 'tip', text: 'The user reviews every cloned voice.', scope: 'global' })
+    assert.equal(brain.hint({ action: 'resolve', id: global.hint.id, status: 'done' }).hint.status, 'done')
+    assert.throws(() => brain.hint({ action: 'resolve', id: 't_missing', status: 'done' }), /no hint t_missing/)
+  }),
+)

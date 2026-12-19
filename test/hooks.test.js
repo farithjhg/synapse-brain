@@ -5,7 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Brain } from '../src/brain.js'
-import { formatPromptContext, parseInput, promptHook, stopHook, transcriptToolCalls } from '../src/hooks.js'
+import { formatPromptContext, parseInput, promptHook, shellChangesFiles, stopHook, transcriptToolCalls } from '../src/hooks.js'
 import { tempDir, testConfig } from './helpers.js'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js')
@@ -75,6 +75,8 @@ test('stop hook: asks once for a next step after files changed with no hint sinc
   assert.equal(fresh([toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' }), toolUse('Edit')]).decision, 'block', 'work after the last hint')
   assert.equal(fresh([toolUse('Edit'), toolUse('mcp__synapse__hint', { action: 'list' })]).decision, 'block', 'listing is not leaving one')
   assert.equal(fresh([toolUse('Bash', { command: 'git commit -m x' })]).decision, 'block', 'a commit is work')
+  assert.equal(fresh([toolUse('Bash', { command: "sed -i 's/a/b/' src/app.js" })]).decision, 'block', 'a file changed through the shell is work')
+  assert.equal(fresh([toolUse('Bash', { command: 'npm test 2>&1 | tail -5' })]), null, 'running tests is not')
   assert.equal(stopHook({ session_id: 'x' }, { stateDir }), null, 'no transcript')
   assert.equal(stopHook({ session_id: 'x', transcript_path: '/missing' }, { stateDir }), null, 'unreadable transcript')
 })
@@ -122,4 +124,38 @@ test('doctor: Claude Code hooks missing, old, broken or fine', async () => {
   assert.match(broken.detail, /doesn't start: sh: node: not found/)
   // For real: the command init wrote starts and exits 0.
   if (process.platform !== 'win32') assert.equal((await checkClaudeHooks(file)).status, 'ok')
+})
+
+test('shellChangesFiles: in-place edits, redirects, file commands and git writes count; reads, tests and builds do not', () => {
+  for (const command of [
+    "sed -i 's/a/b/' src/x.js",
+    'sed -i.bak -e s/a/b/ x',
+    'perl -pi -e s/a/b/ x',
+    'echo hi > notes.md',
+    'cat >> CHANGELOG.md <<EOF',
+    'printf x | tee out.txt',
+    'mkdir -p scripts',
+    'rm -f a.txt',
+    'cd src && touch y.js',
+    'git mv a b',
+    'git apply fix.patch',
+    'git checkout -- src/a.js',
+    'git stash pop',
+    'npm install lodash',
+    'apply_patch <<EOF',
+  ]) assert.ok(shellChangesFiles(command), command)
+  for (const command of [
+    'ls -la',
+    'cat src/a.js',
+    'grep -rn foo src',
+    'sed -n 1,20p src/a.js',
+    'node --test 2>&1 | tail',
+    'npm test > /dev/null',
+    'node -e "x => y"',
+    'git log --oneline',
+    'git diff HEAD~1',
+    'git checkout main',
+    'npm run build 2>&1',
+    'find . -name "*.js"',
+  ]) assert.ok(!shellChangesFiles(command), command)
 })
