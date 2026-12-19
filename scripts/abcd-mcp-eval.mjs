@@ -138,7 +138,7 @@ try {
   check('unknown protocol version falls back to latest', oldInit.result?.protocolVersion === '2025-11-25')
   const list = await rpc('tools/list')
   const names = list.result.tools.map((t) => t.name).sort()
-  check('tools/list exposes 10 tools', names.join() === 'dream,feedback,forget,recall,relate,remember,review,search,stats,traverse', names.join(','))
+  check('tools/list exposes 11 tools', names.join() === 'dream,feedback,forget,hint,recall,relate,remember,review,search,stats,traverse', names.join(','))
   check('ping', (await rpc('ping')).result !== undefined)
   const unk = await rpc('server/discover')
   check('server/discover -> -32601', unk.error?.code === -32601)
