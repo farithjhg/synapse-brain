@@ -117,7 +117,8 @@ test('doctor: Claude Code hooks missing, old, broken or fine', async () => {
 
   setupClaudeHook({ file, server: { command: process.execPath, args: [CLI, 'mcp'] } })
   assert.equal((await checkClaudeHooks(file, { runHook: ok })).status, 'ok')
-  const broken = await checkClaudeHooks(file, { runHook: async () => ({ code: 127, error: 'sh: node: not found' }) })
+  // The run itself is faked, so this holds on Windows too, where doctor runs no sh.
+  const broken = await checkClaudeHooks(file, { platform: 'linux', runHook: async () => ({ code: 127, error: 'sh: node: not found' }) })
   assert.match(broken.detail, /doesn't start: sh: node: not found/)
   // For real: the command init wrote starts and exits 0.
   if (process.platform !== 'win32') assert.equal((await checkClaudeHooks(file)).status, 'ok')
