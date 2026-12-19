@@ -248,7 +248,7 @@ const TOOLS = [
         id: { type: 'string', description: 'resolve: the hint id (t_...).' },
         status: { type: 'string', enum: ['open', 'adopted', 'dropped', 'done', 'all'], description: 'resolve: what became of it. list: which to show (default open).' },
         note: { type: 'string', description: 'resolve, optional: why.' },
-        scope: { type: 'string', enum: ['project', 'global'], description: 'Default project.' },
+        scope: { type: 'string', enum: ['project', 'global'], description: 'project: the hint holds only in the current project; add refuses it when no project is known, so pass project then. global: it holds everywhere. Default: the current project, or global when none is known.' },
         project: { type: 'string', description: 'Optional: the project folder or git remote; defaults to the repository Synapse was started in.' },
         limit: { type: 'number', description: 'list: how many (default 20).' },
       },
