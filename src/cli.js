@@ -5,6 +5,22 @@ import { spawn } from 'node:child_process'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
+/** All of stdin, or what came within `ms` (a hook run by hand has none). */
+function readStdin(ms) {
+  return new Promise((resolve) => {
+    if (process.stdin.isTTY) return resolve('')
+    let text = ''
+    const done = () => resolve(text)
+    const timer = setTimeout(done, ms)
+    process.stdin.setEncoding('utf8')
+    process.stdin.on('data', (chunk) => (text += chunk))
+    process.stdin.on('end', () => {
+      clearTimeout(timer)
+      done()
+    })
+  })
+}
+
 // node:sqlite prints "ExperimentalWarning: SQLite is an experimental feature"
 // on every run. It is noise for a CLI, so drop that one warning (and only it)
 // before anything loads SQLite: the modules below are imported dynamically.
@@ -108,6 +124,33 @@ async function main() {
     process.stdout.write(formatInit(outcome, { dryRun }))
     if (outcome.results.some((result) => result.status === 'error')) process.exitCode = 1
     return
+  }
+  if (command === 'hook') {
+    // Runs on every prompt: no dashboard, no embeddings (Ollama could make
+    // the user wait), and never an error that blocks the user.
+    try {
+      const { parseInput, promptHook, stopHook } = await import('./hooks.js')
+      const input = parseInput(await readStdin(1500))
+      const stateDir = join(synapseHome(), 'hooks')
+      if (positionals[1] === 'prompt') {
+        const openBrain = (cwd) => {
+          const config = loadConfig()
+          config.embedding = { ...config.embedding, provider: 'none' }
+          const project = process.env.SYNAPSE_PROJECT || projectOfFolder(cwd)
+          return new Brain({ config, project, projectRoot: project ? gitRoot(cwd) : null })
+        }
+        const text = await promptHook(input, { openBrain, stateDir })
+        if (text) process.stdout.write(`${text}\n`)
+      } else if (positionals[1] === 'stop') {
+        const reply = stopHook(input, { stateDir })
+        if (reply) process.stdout.write(`${JSON.stringify(reply)}\n`)
+      } else {
+        throw new Error('hook needs prompt or stop')
+      }
+    } catch (error) {
+      console.error(`[synapse] hook: ${error?.message ?? error}`)
+    }
+    process.exit(0)
   }
   if (command === 'doctor') {
     const { formatDoctor, notificationText, notify, runDoctor, saveReport } = await import('./doctor.js')

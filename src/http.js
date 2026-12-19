@@ -286,6 +286,15 @@ export async function handleApi(request, response, { brain, config, url, pathnam
     json(response, 200, brain.review({ action: 'list', status: url.searchParams.get('status') ?? 'pending' }))
     return true
   }
+  if (pathname === '/api/hints' && request.method === 'GET') {
+    json(response, 200, brain.hint({ action: 'list', kind: url.searchParams.get('kind') ?? undefined, status: url.searchParams.get('status') ?? 'open', limit: 50 }))
+    return true
+  }
+  if (pathname === '/api/hints' && request.method === 'POST') {
+    const body = await readJson(request)
+    json(response, 200, brain.hint({ action: 'resolve', id: body.id, status: body.status, note: body.note }))
+    return true
+  }
   if (pathname === '/api/review' && request.method === 'POST') {
     const body = await readJson(request)
     json(response, 200, brain.review({ action: body.action, id: body.id, keep: body.keep }))

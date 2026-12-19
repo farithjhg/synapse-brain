@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join, sep } from 'node:path'
-import { runInit, serverCommand, formatInit, hookCommand, hookReminder } from '../src/init.js'
+import { runInit, serverCommand, formatInit, hookCommand, hookReminder, hookRunCommand } from '../src/init.js'
 import { execFileSync } from 'node:child_process'
 import { loadDemo, DEMO_FACTS } from '../src/demo.js'
 import { tempDir, testBrain } from './helpers.js'
@@ -285,7 +285,7 @@ test('init: CODEX_HOME moves Codex\'s files', () => {
   assert.ok(!existsSync(join(home, '.codex')))
 })
 
-test('init: Claude Code gets a UserPromptSubmit hook that reminds it to use memory, keeping other settings and hooks', () => {
+test('init: Claude Code gets the reminder, the recall hook and the stop hook, keeping other settings and hooks', () => {
   const home = tempDir()
   const file = join(home, '.claude', 'settings.json')
   mkdirSync(join(home, '.claude'), { recursive: true })
@@ -297,8 +297,10 @@ test('init: Claude Code gets a UserPromptSubmit hook that reminds it to use memo
   assert.equal(first.results.find((result) => result.id === 'claude-hook').status, 'added')
   const settings = JSON.parse(readFileSync(file, 'utf8'))
   assert.equal(settings.model, 'opus')
-  assert.equal(settings.hooks.Stop[0].hooks[0].command, 'beep')
-  assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [theirs] }, { hooks: [{ type: 'command', command: hookCommand() }] }])
+  const prompt = { type: 'command', command: 'node /opt/synapse/src/cli.js hook prompt', timeout: 5 }
+  const stop = { type: 'command', command: 'node /opt/synapse/src/cli.js hook stop', timeout: 5 }
+  assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: 'command', command: 'beep' }] }, { hooks: [stop] }])
+  assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [theirs] }, { hooks: [{ type: 'command', command: hookCommand() }] }, { hooks: [prompt] }])
   assert.ok(existsSync(`${file}.bak`))
 
   const again = runInit({ home, env: {}, only: ['claude-code'], run, server })
@@ -311,7 +313,22 @@ test('init: Claude Code gets a UserPromptSubmit hook that reminds it to use memo
   const refreshed = runInit({ home, env: {}, only: ['claude-code'], run, server })
   assert.equal(refreshed.results.find((result) => result.id === 'claude-hook').status, 'replaced')
   const commands = JSON.parse(readFileSync(file, 'utf8')).hooks.UserPromptSubmit.flatMap((group) => group.hooks.map((hook) => hook.command))
-  assert.deepEqual(commands, ['my-linter', hookCommand()])
+  assert.deepEqual(commands, ['my-linter', hookCommand(), prompt.command])
+
+  // Installed another way later (npx): the run hooks are replaced, not added.
+  const npx = { command: '/opt/homebrew/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/homebrew/bin:/usr/bin:/bin' } }
+  assert.equal(runInit({ home, env: {}, only: ['claude-code'], run, server: npx }).results.find((result) => result.id === 'claude-hook').status, 'replaced')
+  const after = JSON.parse(readFileSync(file, 'utf8')).hooks
+  assert.deepEqual(after.Stop.flatMap((group) => group.hooks.map((hook) => hook.command)), ['beep', 'PATH=/opt/homebrew/bin:/usr/bin:/bin /opt/homebrew/bin/npx --prefer-offline -y synapse-brain hook stop'])
+  assert.equal(after.UserPromptSubmit.length, 3)
+})
+
+test('hookRunCommand: quotes paths for sh, runs a Windows node bare, refuses what sh would expand', () => {
+  assert.equal(hookRunCommand({ command: '/Users/ana/My Tools/node', args: ['/Users/ana/synapse/src/cli.js', 'mcp'] }, 'prompt'), '"/Users/ana/My Tools/node" /Users/ana/synapse/src/cli.js hook prompt')
+  assert.equal(hookRunCommand({ command: 'C:\\Program Files\\nodejs\\node.exe', args: ['C:\\synapse\\src\\cli.js', 'mcp'] }, 'stop'), 'node "C:\\synapse\\src\\cli.js" hook stop')
+  assert.equal(hookRunCommand({ command: 'npx', args: ['-y', 'synapse-brain', 'mcp'] }, 'stop'), 'npx --prefer-offline -y synapse-brain hook stop')
+  assert.equal(hookRunCommand({ command: '/home/$USER/node', args: ['cli.js', 'mcp'] }, 'stop'), null)
+  assert.equal(hookRunCommand({ command: 'node', args: ['cli.js', 'serve'] }, 'stop'), null)
 })
 
 test('init: the hook is skipped with --no-hook and on dry runs; invalid settings.json is never touched', () => {

@@ -49,7 +49,13 @@ Synapse runs while an agent app has it open, and the memory map at http://127.0.
 
 **If Synapse stops starting.** A Node or system update can move `node` or `npx`, and an app then quietly works without memory. `synapse doctor` starts Synapse the way each app does and says which can't, and why. With `--dashboard-at-login` it also runs every six hours (macOS, Linux): a problem shows on the memory map, and as a system notification when Node itself is gone. The Claude Code and Codex reminder tells the agent to say so when the Synapse tools are missing.
 
-Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
+Claude Code also gets three hooks in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), so memory doesn't depend on the agent remembering to use it:
+
+- **Recall with each message** (`synapse hook prompt`). It searches memory with your message and puts what it finds in front of Claude: the fact that answers it, the next step the last session left (on a session's first message) and the hints that fit. It prints nothing when memory has nothing, and skips short follow-ups ("ok", "thanks"). It runs keyword recall only, in about 150 ms.
+- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no hint since, it holds the stop once and asks Claude to leave one: what was done and what comes next. Never twice in a row, and at most once every 30 minutes per session.
+- **The reminder** (a plain `echo`), kept apart in case Node can't start.
+
+Your other settings and hooks are kept, and `--no-hook` skips all three. `synapse doctor` checks that they are there and current, and that the recall hook starts. Codex gets the reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 

@@ -1498,6 +1498,23 @@ body {
   color: var(--teal);
 }
 
+/* Hints are suggestions, not facts: dashed, never mistaken for a fact card. */
+.hint-item {
+  border-style: dashed;
+}
+
+.review-kind.next {
+  color: var(--teal);
+}
+
+.review-kind.idea {
+  color: #c4b5fd;
+}
+
+.review-kind.tip {
+  color: #7dd3fc;
+}
+
 .review-subject {
   margin: 4px 0 2px;
   font-size: 12px;
