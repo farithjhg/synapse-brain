@@ -111,7 +111,7 @@ const TOOLS = [
         scope: {
           type: 'string',
           enum: ['project', 'global'],
-          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes). global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
+          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes); refused when no project is known, so pass project then. global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
         },
         project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         replaces: {
