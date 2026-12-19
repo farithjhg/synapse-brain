@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The stop hook waits for a next step, not just any hint.** A tip or an idea left after the work let a session stop, so the next one had nowhere to start. Seen testing 0.4.0 from npm: a session closed the old next step, saved the user's idea and stopped, leaving no next step. Only a hint of kind `next` counts now.
+
 ## 0.4.0
 
 **Hints for the next agent, and hooks that don't depend on the agent remembering.** Agents now leave ideas, tips and the next step next to the facts, and Claude Code's hooks bring the matching facts and the last next step with each message and ask for a next step before a session that changed files stops. The database gains a `hints` table and a `client` column in `episodes`; both are added on the first start, and nothing is lost. Rerun `npx synapse-brain@latest init` to get the hooks and the new note; without it, everything works as before, with one more tool.
