@@ -83,7 +83,7 @@ test('MCP handshake, tool list and tool calls over stdio', async () => {
 
   const list = await server.request('tools/list')
   const names = list.result.tools.map((tool) => tool.name).sort()
-  assert.deepEqual(names, ['dream', 'feedback', 'forget', 'recall', 'relate', 'remember', 'review', 'search', 'stats', 'traverse'])
+  assert.deepEqual(names, ['dream', 'feedback', 'forget', 'hint', 'recall', 'relate', 'remember', 'review', 'search', 'stats', 'traverse'])
 
   const remember = await server.request('tools/call', {
     name: 'remember',

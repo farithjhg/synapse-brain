@@ -69,6 +69,7 @@ node src/cli.js init     # connect your apps to this checkout
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
 - **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. Helpful counts from a later use, so an agent can't vouch for a fact it just taught (`brain.helpfulAfterMinutes`, 60); irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
+- **It leaves hints for the next agent, apart from the facts.** Ideas (possible use cases), tips and the next step (where work stopped) never answer a question; recall carries the open ones that fit it, and a session's first recall carries where the last one stopped. No LLM needed: the agent writes them, Synapse keeps them apart, shows them at the right time and tracks what became of each. In our tests, with the hint lines that `init` adds, fresh Claude Code sessions left a hint when the user closed a piece of work in 5 of 6 tasks (1 of 6 without them), and the next session picked up from it.
 - **Each project keeps its own memory.** A fact about a project (its deploy steps, conventions, fixes) belongs to that git repository and answers only there; facts about you (preferences, people) answer everywhere. Two projects can give different answers to the same question, and a project's fact overrides a global one. See [Memory per project](#memory-per-project).
 - **It refuses secrets.** Passwords and passphrases, PINs, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
 - **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
@@ -124,13 +125,14 @@ Recall still answers it, for apps that don't read that file. Delete its line and
 | `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown; only the current project's facts and global ones answer |
 | `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact. A newer fact worded differently ("Where did Luis move to?" after "Where does Luis live?") is flagged as possibly replacing the old one |
 | `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
+| `hint` | Leave an idea (a possible use case), a tip (advice for the next agent) or a next step (where work stopped); list them; resolve them as adopted, dropped or done |
 | `feedback` | Mark an answer helpful, wrong or outdated (both take it out of recall) or irrelevant (not needed here; the fact is unchanged) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
 
 The server also tells agents what's worth storing: preferences, decisions, conventions, people and fixes. It tells them not to store chit-chat or guesses.
 
-**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused, and the LLM fallback stores nothing. You still edit everything from the dashboard.
+**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused (`hint` can only list), and the LLM fallback stores nothing. You still edit everything from the dashboard.
 
 ## Command line
 

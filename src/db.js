@@ -64,6 +64,23 @@ CREATE TABLE IF NOT EXISTS episodes (
 
 CREATE INDEX IF NOT EXISTS idx_episodes_created ON episodes(created_at);
 
+-- Hints: ideas, tips and where work stopped, left by agents for later ones.
+-- Never facts: they don't answer recall, they travel next to it.
+CREATE TABLE IF NOT EXISTS hints (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  scope      TEXT NOT NULL DEFAULT '',
+  about      TEXT REFERENCES neurons(id) ON DELETE SET NULL,
+  status     TEXT NOT NULL DEFAULT 'open',
+  note       TEXT NOT NULL DEFAULT '',
+  shown      INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hints_scope ON hints(scope, status);
+
 -- Context graph: entities named in facts, and which facts mention them.
 CREATE TABLE IF NOT EXISTS entities (
   id         TEXT PRIMARY KEY,
@@ -261,6 +278,22 @@ function mapEpisode(row) {
   }
 }
 
+function mapHint(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    kind: row.kind,
+    text: row.text,
+    scope: row.scope ?? '',
+    about: row.about ?? null,
+    status: row.status,
+    note: row.note ?? '',
+    shown: row.shown ?? 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  }
+}
+
 /** Make a file readable and writable by its owner only (a no-op on Windows, where the profile folder is already private). */
 export function ownerOnly(path) {
   if (process.platform === 'win32' || path === ':memory:') return
@@ -344,6 +377,15 @@ export class Store {
         INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at, client)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
+      insertHint: this.db.prepare(`
+        INSERT INTO hints (id, kind, text, scope, about, status, note, shown, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `),
+      getHint: this.db.prepare('SELECT * FROM hints WHERE id = ?'),
+      hintsIn: this.db.prepare('SELECT * FROM hints WHERE scope IN (?, ?) ORDER BY created_at DESC LIMIT ?'),
+      setHintStatus: this.db.prepare('UPDATE hints SET status = ?, note = ?, updated_at = ? WHERE id = ?'),
+      hintShown: this.db.prepare('UPDATE hints SET shown = shown + 1 WHERE id = ?'),
+      countHints: this.db.prepare("SELECT kind, status, COUNT(*) AS n FROM hints WHERE scope IN (?, ?) GROUP BY kind, status"),
       episodesByClient: this.db.prepare(
         'SELECT client, source, COUNT(*) AS n FROM episodes GROUP BY client, source',
       ),
@@ -596,6 +638,35 @@ export class Store {
       episode.client ?? '',
     )
     return episode
+  }
+
+  addHint(hint) {
+    this.statements.insertHint.run(hint.id, hint.kind, hint.text, hint.scope ?? '', hint.about ?? null, hint.status ?? 'open', hint.note ?? '', hint.createdAt, hint.updatedAt ?? hint.createdAt)
+    return hint
+  }
+
+  getHint(id) {
+    return mapHint(this.statements.getHint.get(id))
+  }
+
+  /** Hints of a project and the global ones ('' twice for global only), newest first. */
+  hintsIn(scope, limit = 500) {
+    return this.statements.hintsIn.all(scope ?? '', '', bounded(limit, 500, 1, 5000)).map(mapHint)
+  }
+
+  setHintStatus(id, status, note, now) {
+    return this.statements.setHintStatus.run(status, note ?? '', now, id).changes
+  }
+
+  hintShown(id) {
+    this.statements.hintShown.run(id)
+  }
+
+  /** { idea: { open: 2, adopted: 1 }, ... } for a project and the global hints. */
+  countHints(scope) {
+    const counts = {}
+    for (const row of this.statements.countHints.all(scope ?? '', '')) (counts[row.kind] ??= {})[row.status] = row.n
+    return counts
   }
 
   /** Recalls per MCP client ('' when the client did not say who it is), split by how each ended. */

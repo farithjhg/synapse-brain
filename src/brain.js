@@ -37,6 +37,7 @@ import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js
 import { projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
 import { findSuperseded } from './supersede.js'
+import { addHint, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
@@ -690,7 +691,32 @@ export class Brain {
    * answers from the LLM (and learns the answer) or reports what is missing so
    * the calling agent can answer and teach it.
    */
+  /** Recall, with the open hints that fit it (see hints.js). Hints never change the answer. */
   async recall(queryInput, options = {}) {
+    const result = await this._recall(queryInput, options)
+    try {
+      const scope = this._projectOf(options) ?? ''
+      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, ago }))
+    } catch (error) {
+      console.error(`[synapse] could not add hints: ${error.message}`)
+    }
+    return result
+  }
+
+  // ------------------------------------------------------------------ hints
+
+  /** Leave, list or resolve a hint: an idea, a tip or where work stopped. */
+  hint(input = {}) {
+    this._syncConfig()
+    const action = String(input.action ?? 'add')
+    const scope = input.scope === 'global' ? '' : (this._projectOf(input) ?? '')
+    if (action === 'add') return addHint(this, input, { ago, scope })
+    if (action === 'list') return listHints(this, input, { ago, scope })
+    if (action === 'resolve') return resolveHint(this, input, { ago })
+    throw new Error('hint action must be add, list or resolve')
+  }
+
+  async _recall(queryInput, options = {}) {
     this._syncConfig()
     const started = performance.now()
     const query = clean(queryInput, 4000)
@@ -2211,6 +2237,7 @@ export class Brain {
         entities: this.store.countEntities(),
         pendingReviews: this.store.countProposals('pending'),
         history: this.store.countHistory(),
+        hints: this.store.countHints(this.project ?? ''),
       },
       strength: {
         average: Number(this.store.averageStrength().toFixed(3)),

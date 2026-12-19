@@ -1,0 +1,131 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { createMcpHandler } from '../src/mcp.js'
+import { Brain } from '../src/brain.js'
+import { tempDir, testConfig } from './helpers.js'
+
+let nextId = 0
+const call = (handle, method, params, context) => handle({ jsonrpc: '2.0', id: ++nextId, method, params }, context)
+const tool = async (handle, name, args, context) => {
+  const reply = await call(handle, 'tools/call', { name, arguments: args }, context)
+  if (reply.result.isError) throw new Error(reply.result.content[0].text)
+  return JSON.parse(reply.result.content[0].text)
+}
+const start = (handle, context) => call(handle, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } }, context)
+
+function withBrain(fn) {
+  return async () => {
+    // A memory started in a project, as an agent app starts it in a repository.
+    const brain = new Brain({ config: testConfig(tempDir()), project: 'https://github.com/acme/videos.git' })
+    try {
+      await fn(brain, createMcpHandler({ brain }))
+    } finally {
+      brain.close()
+    }
+  }
+}
+
+test(
+  'a hint never answers recall; it travels next to the facts it shares words with',
+  withBrain(async (brain) => {
+    brain.remember({ question: 'How is a voice cloned in the video project?', answer: 'With a local TTS model from one minute of clean audio.', scope: 'project' })
+    brain.hint({ kind: 'idea', text: 'Use case: dub the courses into English with a cloned voice.' })
+    brain.hint({ kind: 'idea', text: 'Use case: a weekly newsletter digest.' })
+
+    const result = await brain.recall('How is a voice cloned in the video project?')
+    assert.equal(result.source, 'memory')
+    assert.match(result.answer, /TTS/)
+    assert.deepEqual(result.hints.map((hint) => hint.text), ['Use case: dub the courses into English with a cloned voice.'])
+    assert.match(result.hintsNote, /not facts/)
+
+    // An idea alone never makes memory "know" something.
+    const unknown = await brain.recall('Should we dub the courses into English?')
+    assert.notEqual(unknown.source, 'memory')
+    assert.equal(unknown.hints[0].kind, 'idea')
+
+    assert.equal((await brain.recall('Which database does the backend use?')).hints, undefined)
+  }),
+)
+
+test(
+  'a hint left about a fact travels with it, at most three hints are shown',
+  withBrain(async (brain) => {
+    const fact = brain.remember({ question: 'Where are the voice samples kept?', answer: 'In samples/voices, one folder per person.', scope: 'project' })
+    brain.hint({ kind: 'tip', text: 'Keep the signed consent for each cloned person.', about: fact.id })
+    for (const n of [1, 2, 3, 4]) brain.hint({ kind: 'idea', text: `Idea ${n} about the voice samples folder.` })
+    const result = await brain.recall('Where are the voice samples kept?')
+    assert.equal(result.hints.length, 3)
+    assert.equal(result.hints[0].kind, 'tip', 'the hint about the answering fact comes first')
+    assert.throws(() => brain.hint({ kind: 'tip', text: 'x', about: 'n_missing' }), /no fact/)
+  }),
+)
+
+test(
+  'a new next closes the open one; the first recall of a session carries the trail',
+  withBrain(async (brain, handle) => {
+    const first = brain.hint({ kind: 'next', text: 'Basic flow works. Next: lip sync.' })
+    const second = brain.hint({ kind: 'next', text: 'Lip sync works. Next: subtitles.' })
+    assert.deepEqual(second.closed, [first.hint.id])
+    assert.equal(brain.hint({ action: 'list', kind: 'next' }).hints.length, 1)
+
+    await start(handle, { session: 's1' })
+    const opening = await tool(handle, 'recall', { query: 'Which database does the backend use?' }, { session: 's1' })
+    assert.deepEqual(opening.hints.map((hint) => hint.text), ['Lip sync works. Next: subtitles.'])
+    const later = await tool(handle, 'recall', { query: 'Which database does the backend use?' }, { session: 's1' })
+    assert.equal(later.hints, undefined, 'only the first recall of a session carries the trail')
+
+    await start(handle, { session: 's2' })
+    assert.equal((await tool(handle, 'recall', { query: 'Which database does the backend use?' }, { session: 's2' })).hints.length, 1)
+  }),
+)
+
+test(
+  'resolve: adopted, dropped and done hints stop travelling; list counts them',
+  withBrain(async (brain, handle) => {
+    const idea = (await tool(handle, 'hint', { kind: 'idea', text: 'Use case: audiobooks narrated with a cloned voice.' })).hint
+    const other = (await tool(handle, 'hint', { kind: 'idea', text: 'Use case: daily clips with a cloned voice avatar.' })).hint
+    const adopted = await tool(handle, 'hint', { action: 'resolve', id: idea.id, status: 'adopted', note: 'chosen first' })
+    assert.equal(adopted.hint.status, 'adopted')
+    assert.match(adopted.hint_next, /remember it as a fact/)
+    await tool(handle, 'hint', { action: 'resolve', id: other.id, status: 'dropped' })
+
+    assert.equal((await brain.recall('What could a cloned voice be used for?')).hints, undefined)
+    const listed = await tool(handle, 'hint', { action: 'list', status: 'all' })
+    assert.equal(listed.hints.length, 2)
+    assert.deepEqual(listed.counts.idea, { adopted: 1, dropped: 1 })
+    await assert.rejects(tool(handle, 'hint', { action: 'resolve', id: idea.id, status: 'maybe' }), /status must be/)
+  }),
+)
+
+test(
+  'hints refuse secrets, keep to their project, and nudge a project with facts but no ideas',
+  withBrain(async (brain) => {
+    assert.throws(() => brain.hint({ kind: 'tip', text: 'The API key is sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789' }), /Not stored/)
+    assert.throws(() => brain.hint({ kind: 'plan', text: 'x' }), /kind must be/)
+
+    brain.hint({ kind: 'idea', text: 'Use case: dub the courses with a cloned voice.', project: '/work/other-project' })
+    assert.equal((await brain.recall('Can the courses be dubbed with a cloned voice?')).hints, undefined, 'another project\'s hint stays there')
+
+    const global = brain.hint({ kind: 'tip', text: 'The user reviews every cloned voice before it is published.', scope: 'global' })
+    assert.equal((await brain.recall('Who reviews a cloned voice?')).hints[0].id, global.hint.id)
+
+    for (const n of [1, 2, 3, 4, 5]) brain.remember({ question: `What is project setting number ${n}?`, answer: `Setting ${n} is on.`, scope: 'project' })
+    assert.match((await brain.recall('What is project setting number 1?')).hintNudge, /no open ideas/)
+    brain.hint({ kind: 'idea', text: 'Use case: a settings page.' })
+    assert.equal((await brain.recall('What is project setting number 1?')).hintNudge, undefined)
+  }),
+)
+
+test(
+  'read-only memory lists hints but does not take or resolve them',
+  async () => {
+    const brain = new Brain({ config: testConfig(tempDir()) })
+    try {
+      const handle = createMcpHandler({ brain, readOnly: true })
+      await assert.rejects(tool(handle, 'hint', { kind: 'idea', text: 'Use case: x' }), /read-only/)
+      assert.deepEqual((await tool(handle, 'hint', { action: 'list' })).hints, [])
+    } finally {
+      brain.close()
+    }
+  },
+)

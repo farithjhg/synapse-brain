@@ -320,6 +320,8 @@ export function memoryNote(name = 'synapse', { tools = 'claude-code' } = {}) {
     '## Memory',
     '',
     `Your long-term memory is Synapse (${where} \`${tool('recall')}\` and \`${tool('search')}\`). Before starting a task, recall the user's preferences and the project's conventions, decisions and people that apply to it. When you learn a durable fact, \`${tool('remember')}\` it.`,
+    '',
+    `Recall also brings hints left by earlier sessions: the next step, ideas and tips. Start from the next step, mention ideas to the user, follow tips. Leave hints with \`${tool('hint')}\`: when the user says what is done or what comes next, or you stop with work unfinished, kind \`next\`; a possible use case or improvement, kind \`idea\`; a lesson that will save the next agent time, kind \`tip\`.`,
     END,
   ].join('\n')
 }
@@ -370,7 +372,8 @@ export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', '
 export function hookReminder(name = 'synapse', { tools = 'claude-code' } = {}) {
   const lookup = tools === 'claude-code' ? `mcp__${name}__recall or mcp__${name}__search` : `recall (or search) from the ${name} MCP server`
   const store = tools === 'claude-code' ? `mcp__${name}__remember` : 'its remember tool'
-  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call ${store}. If the ${name} tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.`
+  const hint = tools === 'claude-code' ? `mcp__${name}__hint` : 'its hint tool'
+  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. Use the hints recall brings (next step, ideas, tips). When this message says what is done or what comes next, or you stop with work unfinished, call ${hint} with kind next; a use case or lesson worth keeping is kind idea or tip. When you learn a durable fact, call ${store}. If the ${name} tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.`
 }
 
 /**
