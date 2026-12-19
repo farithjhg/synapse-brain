@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Each recall records the MCP client that made it.** The `initialize` message names the client (`clientInfo`, for example `claude-code 2.1.3`), and every recall is now stored with it, in a new `client` column of `episodes`. `stats` shows `activity.byClient`: for each client, its recalls and how they ended (`memory`, `llm`, `miss`). This shows which apps actually use memory and how often it answers them. Recalls made before this version count as `unknown`. Over stdio each process serves one client. The online server now returns an `Mcp-Session-Id` from `initialize` so that it can tell apart several apps sharing one memory link; a client that doesn't send the id back counts as `unknown`. Nothing else depends on the session.
+- **This repository starts Synapse in every Claude Code session.** `.mcp.json` runs the checkout's own server, and `CLAUDE.md` asks Claude to recall at the start of a task, give feedback, and say so when the tools are missing. Cloud sessions never get what `synapse init` writes to `~/.claude`, so before this they had no Synapse at all.
+
 ## 0.3.4
 
 The first two were found by testing Synapse inside Xirp (Spotify's app for running Claude Code, Codex and other agents side by side), where it worked with no setup: Xirp starts each agent with its own MCP config.

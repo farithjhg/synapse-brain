@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS episodes (
   score      REAL,
   source     TEXT NOT NULL,
   latency_ms INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  client     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_episodes_created ON episodes(created_at);
@@ -256,6 +257,7 @@ function mapEpisode(row) {
     source: row.source,
     latencyMs: row.latency_ms,
     createdAt: row.created_at,
+    client: row.client ?? '',
   }
 }
 
@@ -339,9 +341,12 @@ export class Store {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
       addEpisode: this.db.prepare(`
-        INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at, client)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
+      episodesByClient: this.db.prepare(
+        'SELECT client, source, COUNT(*) AS n FROM episodes GROUP BY client, source',
+      ),
       recentEpisodes: this.db.prepare(
         'SELECT * FROM episodes ORDER BY created_at DESC LIMIT ?',
       ),
@@ -398,6 +403,9 @@ export class Store {
     // Memory per project (0.3): every fact taught before it is global.
     if (!columns.has('scope')) this.db.exec("ALTER TABLE neurons ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_neurons_scope ON neurons(scope)')
+    // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
+    const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
+    if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
   }
 
   /**
@@ -585,8 +593,20 @@ export class Store {
       episode.source,
       episode.latencyMs,
       episode.createdAt,
+      episode.client ?? '',
     )
     return episode
+  }
+
+  /** Recalls per MCP client ('' when the client did not say who it is), split by how each ended. */
+  episodesByClient() {
+    const byClient = {}
+    for (const row of this.statements.episodesByClient.all()) {
+      const entry = (byClient[row.client || 'unknown'] ??= { recalls: 0 })
+      entry.recalls += row.n
+      entry[row.source] = (entry[row.source] ?? 0) + row.n
+    }
+    return byClient
   }
 
   recentEpisodes(limit = 20) {

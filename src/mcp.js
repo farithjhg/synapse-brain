@@ -260,13 +260,13 @@ function toolsFor(readOnly) {
   )
 }
 
-async function callTool(name, args, brain, readOnly = false) {
+async function callTool(name, args, brain, readOnly = false, client = '') {
   if (readOnly && (WRITE_TOOLS.has(name) || (name === 'review' && (args.action ?? 'list') !== 'list'))) {
     throw new Error(`memory is read-only here, so ${name === 'review' ? `review ${args.action}` : name} is not available. Tell the user instead.`)
   }
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, ...(readOnly ? { learn: false } : {}) })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, client, ...(readOnly ? { learn: false } : {}) })
     case 'remember':
       return brain.remember(args)
     case 'search':
@@ -290,17 +290,35 @@ async function callTool(name, args, brain, readOnly = false) {
   }
 }
 
+/** "claude-code 2.1.3" from an initialize's clientInfo; '' when it names no client. */
+export function clientLabel(clientInfo) {
+  const part = (value) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 60)
+  const name = part(clientInfo?.name)
+  if (!name) return ''
+  const version = part(clientInfo?.version)
+  return version ? `${name} ${version}` : name
+}
+
+/** At most this many HTTP sessions keep their client's name; the oldest is dropped first. */
+const MAX_CLIENT_SESSIONS = 1000
+
 /**
  * The JSON-RPC handler shared by the stdio and HTTP transports. Returns the
  * reply for a request, or null for a notification.
+ *
+ * `context.session` names the connection a message came on: nothing over
+ * stdio (one client per process), the Mcp-Session-Id over HTTP. The client
+ * that a connection's initialize names is recorded with each of its recalls.
  */
 export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS, readOnly }) {
+  const clients = new Map() // session ('' over stdio) -> client label
   const ok = (id, result) => ({ jsonrpc: '2.0', id, result })
   // Given here, or from the config (SYNAPSE_READ_ONLY, or mcp.readOnly), read live.
   const isReadOnly = () => (readOnly !== undefined ? Boolean(readOnly) : Boolean(brain?.config?.mcp?.readOnly))
   const fail = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 
-  return async function handle(message) {
+  return async function handle(message, context = {}) {
+    const session = String(context.session ?? '')
     if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
       return message?.id !== undefined ? fail(message.id, -32600, 'Invalid Request') : null
     }
@@ -310,6 +328,9 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
 
     switch (method) {
       case 'initialize': {
+        clients.delete(session)
+        clients.set(session, clientLabel(params?.clientInfo))
+        if (clients.size > MAX_CLIENT_SESSIONS) clients.delete(clients.keys().next().value)
         const requested = params?.protocolVersion
         return ok(id, {
           protocolVersion: SUPPORTED_VERSIONS.has(requested) ? requested : LATEST,
@@ -326,7 +347,7 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
       case 'tools/call': {
         const name = params?.name
         try {
-          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly())))
+          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly(), clients.get(session) ?? '')))
         } catch (error) {
           console.error(`[synapse] tool ${name} failed: ${error?.message ?? error}`)
           return ok(id, errorResult(error?.message ?? String(error)))

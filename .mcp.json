@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "synapse": {
+      "type": "stdio",
+      "command": "node",
+      "args": ["src/cli.js", "mcp"]
+    }
+  }
+}

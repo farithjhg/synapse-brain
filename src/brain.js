@@ -695,6 +695,8 @@ export class Brain {
     const started = performance.now()
     const query = clean(queryInput, 4000)
     if (!query) throw new Error('recall needs a non-empty query')
+    // Which MCP client asked ("claude-code 2.1.3"), as its initialize said.
+    const client = clean(options.client ?? '', 120)
 
     const now = Date.now()
     const words = wordTokens(query)
@@ -858,6 +860,7 @@ export class Brain {
       this.emit({ type: 'recall', query: preview(query, 160), source: 'memory', matchedId: best.neuron.id, score: Number(best.score.toFixed(3)), activated: activated.map((entry) => entry.neuron.id), seeds: seedIds, spread: spreadEdges })
       const latency = Math.round(performance.now() - started)
       this._recordEpisode({
+        client,
         query,
         matchedId: best.neuron.id,
         score: best.score,
@@ -937,7 +940,7 @@ export class Brain {
       const llmPolicy = policy(this.config, 'llmAnswers')
       if (llm.ok && llmPolicy !== 'apply') {
         const latency = Math.round(performance.now() - started)
-        this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'llm', latency, createdAt: now })
+        this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'llm', latency, createdAt: now })
         const proposal = llmPolicy === 'review'
           ? propose(this.store, {
               kind: 'llm-answer',
@@ -975,6 +978,7 @@ export class Brain {
         this.emit({ type: 'recall', query: preview(query, 160), source: 'llm', matchedId: stored.id, seeds: seedIds, spread: spreadEdges })
         const latency = Math.round(performance.now() - started)
         this._recordEpisode({
+          client,
           query,
           matchedId: stored.id,
           score: best?.score ?? 0,
@@ -999,7 +1003,7 @@ export class Brain {
       }
 
       const latency = Math.round(performance.now() - started)
-      this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
+      this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
       this.emit({ type: 'recall', query: preview(query, 160), source: 'miss', matchedId: null, seeds: seedIds, spread: spreadEdges })
       return {
         known: false,
@@ -1015,7 +1019,7 @@ export class Brain {
     }
 
     const latency = Math.round(performance.now() - started)
-    this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
+    this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
     this.emit({ type: 'recall', query: preview(query, 160), source: 'miss', matchedId: null, seeds: seedIds, spread: spreadEdges })
     return {
       known: false,
@@ -2220,6 +2224,8 @@ export class Brain {
           acc[episode.source] = (acc[episode.source] ?? 0) + 1
           return acc
         }, {}),
+        // Every recall so far, per MCP client: who uses memory, and how often it answers.
+        byClient: this.store.episodesByClient(),
       },
       tags: [...tagCounts.entries()]
         .map(([tag, count]) => ({ tag, count }))
