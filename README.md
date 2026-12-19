@@ -49,7 +49,13 @@ Synapse runs while an agent app has it open, and the memory map at http://127.0.
 
 **If Synapse stops starting.** A Node or system update can move `node` or `npx`, and an app then quietly works without memory. `synapse doctor` starts Synapse the way each app does and says which can't, and why. With `--dashboard-at-login` it also runs every six hours (macOS, Linux): a problem shows on the memory map, and as a system notification when Node itself is gone. The Claude Code and Codex reminder tells the agent to say so when the Synapse tools are missing.
 
-Claude Code also gets a `UserPromptSubmit` hook in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`) that puts a one-line reminder to recall before starting in front of Claude with every message. The CLAUDE.md note is read once per session and can fade in a long one; the hook arrives with each prompt. It is a plain `echo` (no process starts), your other settings and hooks are kept, and `--no-hook` skips it. It reminds, it can't force a tool call: Claude still decides to call `recall`. Codex gets the same reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
+Claude Code also gets three hooks in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), so memory doesn't depend on the agent remembering to use it:
+
+- **Recall with each message** (`synapse hook prompt`). It searches memory with your message and puts what it finds in front of Claude: the fact that answers it, the next step the last session left (on a session's first message) and the hints that fit. It prints nothing when memory has nothing, and skips short follow-ups ("ok", "thanks"). It runs keyword recall only, in about 150 ms: installed through npx, the hooks start node directly on npx's cached copy of Synapse, since starting npx takes most of a second. If that copy is deleted (say, with the npm cache), rerun `init`; `synapse doctor` tells you.
+- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no hint since, it holds the stop once and asks Claude to leave one: what was done and what comes next. In a git repository it sees the changes on disk, made by any tool or script, and names them; elsewhere it reads them from the session's commands. Never twice in a row, and at most once every 30 minutes per session.
+- **The reminder** (a plain `echo`), kept apart in case Node can't start.
+
+Your other settings and hooks are kept, and `--no-hook` skips all three. `synapse doctor` checks that they are there and current, and that the recall hook starts. Codex gets the reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
 
 To look around first, run `npx synapse-brain demo`. It opens a ready-made demo memory, kept apart from yours.
 
@@ -69,6 +75,7 @@ node src/cli.js init     # connect your apps to this checkout
 - **You can see it.** The memory map shows every fact, the links between them, and lights up what each answer used. You can fix or delete anything.
 - **You stay in charge.** Feedback (helpful, wrong, outdated) changes what it trusts. Helpful counts from a later use, so an agent can't vouch for a fact it just taught (`brain.helpfulAfterMinutes`, 60); irrelevant records a recall the task didn't need without counting against the fact. A fact marked wrong or outdated stops answering at once (you can restore it from review), and contradictions wait in a review queue for you.
 - **Old answers don't keep winning.** A correction or a fact that `replaces` another moves the old one out of recall, kept as history you can still read. Every answer says how long ago it was taught, because no rule catches a change nobody wrote down.
+- **It leaves hints for the next agent, apart from the facts.** Ideas (possible use cases), tips and the next step (where work stopped) never answer a question; recall carries the open ones that fit it, and a session's first recall carries where the last one stopped. No LLM needed: the agent writes them, Synapse keeps them apart, shows them at the right time and tracks what became of each. In our tests, with the hint lines that `init` adds, fresh Claude Code sessions left a hint when the user closed a piece of work in 5 of 6 tasks (1 of 6 without them), and the next session picked up from it.
 - **Each project keeps its own memory.** A fact about a project (its deploy steps, conventions, fixes) belongs to that git repository and answers only there; facts about you (preferences, people) answer everywhere. Two projects can give different answers to the same question, and a project's fact overrides a global one. See [Memory per project](#memory-per-project).
 - **It refuses secrets.** Passwords and passphrases, PINs, API keys, tokens, private keys and card numbers are rejected. It suggests storing where the secret lives instead.
 - **No lock-in.** Open source, one SQLite file per memory, MIT licensed.
@@ -124,13 +131,14 @@ Recall still answers it, for apps that don't read that file. Delete its line and
 | `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown; only the current project's facts and global ones answer |
 | `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact. A newer fact worded differently ("Where did Luis move to?" after "Where does Luis live?") is flagged as possibly replacing the old one |
 | `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
+| `hint` | Leave an idea (a possible use case), a tip (advice for the next agent) or a next step (where work stopped); list them; resolve them as adopted, dropped or done |
 | `feedback` | Mark an answer helpful, wrong or outdated (both take it out of recall) or irrelevant (not needed here; the fact is unchanged) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |
 
 The server also tells agents what's worth storing: preferences, decisions, conventions, people and fixes. It tells them not to store chit-chat or guesses.
 
-**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused, and the LLM fallback stores nothing. You still edit everything from the dashboard.
+**Read-only.** For an agent that reads outside content (emails, web pages, webhooks), which could otherwise teach it something false, set `SYNAPSE_READ_ONLY=1` in its MCP entry (or `"mcp": { "readOnly": true }` in `config.json`). It can recall and browse; `remember`, `feedback`, `forget`, `relate`, `dream` and review's apply and discard are hidden and refused (`hint` can only list), and the LLM fallback stores nothing. You still edit everything from the dashboard.
 
 ## Command line
 

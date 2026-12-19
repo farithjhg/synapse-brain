@@ -1,0 +1,152 @@
+import { newId } from './db.js'
+import { wordTokens } from './embed.js'
+import { findSecret } from './secrets.js'
+
+/**
+ * Hints: what one agent leaves for the next, next to the facts.
+ *
+ * - idea: something possible, not yet checked ("use case: dub my courses").
+ * - tip:  practical advice learned on the way ("keep each cloned voice's consent").
+ * - next: where work stopped (a breadcrumb); a new one closes the one before.
+ *
+ * A hint never answers recall: facts do. Recall carries at most a few open
+ * hints that share words with the question or its answer, labelled as
+ * suggestions. Synapse needs no LLM for this: the agent writes the hints,
+ * Synapse keeps them apart from facts, shows them at the right time and
+ * tracks what became of them.
+ */
+
+export const HINT_KINDS = Object.freeze(['idea', 'tip', 'next'])
+// open: waiting. adopted: the idea was done (it may become a fact). dropped:
+// not worth it. done: a next step that was finished, or a tip no longer needed.
+export const HINT_STATUSES = Object.freeze(['open', 'adopted', 'dropped', 'done'])
+
+const MAX_SHOWN = 3
+const MAX_TEXT = 600
+
+// Words that carry no topic, in English and Spanish, stemmed like the hints
+// themselves ("Use case:" must not match every question that says "use").
+const NO_TOPIC = wordTokens(
+  'use uses used using case cases idea ideas tip tips next step steps could would should also maybe need want make get like way thing things work works ' +
+    'de la el los las un una unos unas y o u e en con para por al del mi mis tu tus su sus que qué como cómo es son se lo le les me nos este esta esto estos estas ese esa eso hay muy más mas pero sin sobre entre cuando donde dónde cual cuál ya no si sí hacer hago puedo puede caso casos uso usos idea siguiente paso pasos',
+)
+
+const topicWords = (text) => new Set([...wordTokens(text)].filter((token) => !NO_TOPIC.has(token)))
+
+const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
+
+function view(hint, ago, now) {
+  return {
+    id: hint.id,
+    kind: hint.kind,
+    text: hint.text,
+    left: ago(hint.createdAt, now),
+    ...(hint.about ? { about: hint.about } : {}),
+    ...(hint.status !== 'open' ? { status: hint.status } : {}),
+    ...(hint.note ? { note: hint.note } : {}),
+  }
+}
+
+/** Leave a hint. A new `next` closes the open one before it in the same scope. */
+export function addHint(brain, input = {}, { ago, scope }) {
+  const kind = String(input.kind ?? '').trim()
+  if (!HINT_KINDS.includes(kind)) throw new Error(`hint kind must be one of ${HINT_KINDS.join(', ')}`)
+  const text = clean(input.text, MAX_TEXT)
+  if (!text) throw new Error('hint needs a non-empty text')
+  const secret = findSecret(text)
+  if (secret) throw new Error(`Not stored: this looks like ${secret}. Synapse never stores passwords, keys, tokens or card numbers.`)
+  const about = input.about ? String(input.about).trim() : null
+  if (about && !brain.store.getNeuron(about)) throw new Error(`no fact ${about} to attach this hint to`)
+  const now = Date.now()
+  return brain.store.transaction(() => {
+    const closed = []
+    if (kind === 'next') {
+      for (const hint of brain.store.hintsIn(scope)) {
+        if (hint.kind === 'next' && hint.status === 'open' && hint.scope === scope) {
+          brain.store.setHintStatus(hint.id, 'done', 'a later next step replaced it', now)
+          closed.push(hint.id)
+        }
+      }
+    }
+    const hint = brain.store.addHint({ id: newId('t'), kind, text, scope, about, status: 'open', createdAt: now })
+    brain.emit?.({ type: 'hint', id: hint.id, kind })
+    return { stored: true, hint: view(hint, ago, now), ...(closed.length ? { closed } : {}) }
+  })
+}
+
+/** Hints of this project and the global ones, open first unless asked otherwise. */
+export function listHints(brain, input = {}, { ago, scope }) {
+  const now = Date.now()
+  const kind = input.kind ? String(input.kind) : null
+  const status = input.status ? String(input.status) : 'open'
+  const hints = brain.store
+    .hintsIn(scope)
+    .filter((hint) => (!kind || hint.kind === kind) && (status === 'all' || hint.status === status))
+    .slice(0, Math.min(100, Math.max(1, Number(input.limit) || 20)))
+  return { hints: hints.map((hint) => view(hint, ago, now)), counts: brain.store.countHints(scope) }
+}
+
+/** Say what became of a hint: adopted, dropped, done (or open again). */
+/** Resolve a hint of this project or a global one; another project's hint reads as missing. */
+export function resolveHint(brain, input = {}, { ago, scope = '' }) {
+  const id = String(input.id ?? '').trim()
+  const hint = id && brain.store.getHint(id)
+  if (!hint || (hint.scope !== '' && hint.scope !== scope)) throw new Error(`no hint ${id} in this project`)
+  const status = String(input.status ?? '').trim()
+  if (!HINT_STATUSES.includes(status)) throw new Error(`status must be one of ${HINT_STATUSES.join(', ')}`)
+  const note = clean(input.note, MAX_TEXT)
+  if (note && findSecret(note)) throw new Error('Not stored: the note looks like a secret.')
+  const now = Date.now()
+  brain.store.setHintStatus(hint.id, status, note, now)
+  const after = brain.store.getHint(hint.id)
+  return {
+    resolved: true,
+    hint: view(after, ago, now),
+    ...(status === 'adopted' && hint.kind === 'idea'
+      ? { hint_next: 'If the idea is now a decision or a working part of the project, remember it as a fact.' }
+      : {}),
+  }
+}
+
+/**
+ * The open hints to carry next to a recall: those that share topic words
+ * with the question or with the fact that answered it, or that were left
+ * about that fact. With `trail`, also the latest open next step, so an agent
+ * starting a session picks up where the last one stopped.
+ */
+export function hintsForRecall(brain, { query, result, scope, trail = false, ago }) {
+  const open = brain.store.hintsIn(scope).filter((hint) => hint.status === 'open')
+  const facts = brain._snapshot().neurons.filter((neuron) => neuron.scope === scope).length
+  const now = Date.now()
+  const out = {}
+  if (open.length) {
+    const answeredId = result?.neuron?.id ?? null
+    const words = topicWords(`${query} ${result?.neuron?.question ?? ''} ${result?.answer ?? ''}`)
+    const ranked = []
+    for (const hint of open) {
+      const own = topicWords(hint.text)
+      let shared = 0
+      for (const word of own) if (words.has(word)) shared += 1
+      const aboutAnswer = answeredId && hint.about === answeredId
+      if (!shared && !aboutAnswer) continue
+      ranked.push({ hint, score: shared / Math.sqrt(Math.max(1, own.size)) + (aboutAnswer ? 3 : 0) })
+    }
+    ranked.sort((a, b) => b.score - a.score || b.hint.createdAt - a.hint.createdAt)
+    const shown = ranked.slice(0, MAX_SHOWN).map((entry) => entry.hint)
+    if (trail) {
+      const latest = open.find((hint) => hint.kind === 'next')
+      if (latest && !shown.some((hint) => hint.id === latest.id)) shown.unshift(latest)
+    }
+    if (shown.length) {
+      for (const hint of shown) brain.store.hintShown(hint.id)
+      out.hints = shown.map((hint) => view(hint, ago, now))
+      out.hintsNote =
+        'Hints are not facts: ideas, tips and next steps left by earlier agents. Use one if it helps, mention ideas to the user rather than acting on them, and call hint resolve when one is adopted, dropped or done.'
+    }
+  }
+  // A nudge, without an LLM: a project with facts of its own but no open ideas.
+  if (scope && facts >= 5 && !open.some((hint) => hint.kind === 'idea')) {
+    out.hintNudge = 'This project has facts but no open ideas. Once the basic flow works, leave possible use cases and improvements with hint add, kind idea.'
+  }
+  return out
+}

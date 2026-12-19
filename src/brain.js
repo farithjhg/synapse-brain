@@ -37,6 +37,7 @@ import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js
 import { projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
 import { findSuperseded } from './supersede.js'
+import { addHint, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
@@ -690,11 +691,39 @@ export class Brain {
    * answers from the LLM (and learns the answer) or reports what is missing so
    * the calling agent can answer and teach it.
    */
+  /** Recall, with the open hints that fit it (see hints.js). Hints never change the answer. */
   async recall(queryInput, options = {}) {
+    const result = await this._recall(queryInput, options)
+    try {
+      const scope = this._projectOf(options) ?? ''
+      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, ago }))
+    } catch (error) {
+      console.error(`[synapse] could not add hints: ${error.message}`)
+    }
+    return result
+  }
+
+  // ------------------------------------------------------------------ hints
+
+  /** Leave, list or resolve a hint: an idea, a tip or where work stopped. */
+  hint(input = {}) {
+    this._syncConfig()
+    const action = String(input.action ?? 'add')
+    const scope = input.scope === 'global' ? '' : (this._projectOf(input) ?? '')
+    if (action === 'add') return addHint(this, input, { ago, scope })
+    if (action === 'list') return listHints(this, input, { ago, scope })
+    // The project's hints and the global ones: a global scope doesn't widen it.
+    if (action === 'resolve') return resolveHint(this, input, { ago, scope: this._projectOf(input) ?? '' })
+    throw new Error('hint action must be add, list or resolve')
+  }
+
+  async _recall(queryInput, options = {}) {
     this._syncConfig()
     const started = performance.now()
     const query = clean(queryInput, 4000)
     if (!query) throw new Error('recall needs a non-empty query')
+    // Which MCP client asked ("claude-code 2.1.3"), as its initialize said.
+    const client = clean(options.client ?? '', 120)
 
     const now = Date.now()
     const words = wordTokens(query)
@@ -858,6 +887,7 @@ export class Brain {
       this.emit({ type: 'recall', query: preview(query, 160), source: 'memory', matchedId: best.neuron.id, score: Number(best.score.toFixed(3)), activated: activated.map((entry) => entry.neuron.id), seeds: seedIds, spread: spreadEdges })
       const latency = Math.round(performance.now() - started)
       this._recordEpisode({
+        client,
         query,
         matchedId: best.neuron.id,
         score: best.score,
@@ -937,7 +967,7 @@ export class Brain {
       const llmPolicy = policy(this.config, 'llmAnswers')
       if (llm.ok && llmPolicy !== 'apply') {
         const latency = Math.round(performance.now() - started)
-        this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'llm', latency, createdAt: now })
+        this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'llm', latency, createdAt: now })
         const proposal = llmPolicy === 'review'
           ? propose(this.store, {
               kind: 'llm-answer',
@@ -975,6 +1005,7 @@ export class Brain {
         this.emit({ type: 'recall', query: preview(query, 160), source: 'llm', matchedId: stored.id, seeds: seedIds, spread: spreadEdges })
         const latency = Math.round(performance.now() - started)
         this._recordEpisode({
+          client,
           query,
           matchedId: stored.id,
           score: best?.score ?? 0,
@@ -999,7 +1030,7 @@ export class Brain {
       }
 
       const latency = Math.round(performance.now() - started)
-      this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
+      this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
       this.emit({ type: 'recall', query: preview(query, 160), source: 'miss', matchedId: null, seeds: seedIds, spread: spreadEdges })
       return {
         known: false,
@@ -1015,7 +1046,7 @@ export class Brain {
     }
 
     const latency = Math.round(performance.now() - started)
-    this._recordEpisode({ query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
+    this._recordEpisode({ client, query, matchedId: null, score: best?.score ?? 0, source: 'miss', latency, createdAt: now })
     this.emit({ type: 'recall', query: preview(query, 160), source: 'miss', matchedId: null, seeds: seedIds, spread: spreadEdges })
     return {
       known: false,
@@ -2207,6 +2238,7 @@ export class Brain {
         entities: this.store.countEntities(),
         pendingReviews: this.store.countProposals('pending'),
         history: this.store.countHistory(),
+        hints: this.store.countHints(this.project ?? ''),
       },
       strength: {
         average: Number(this.store.averageStrength().toFixed(3)),
@@ -2220,6 +2252,8 @@ export class Brain {
           acc[episode.source] = (acc[episode.source] ?? 0) + 1
           return acc
         }, {}),
+        // Every recall so far, per MCP client: who uses memory, and how often it answers.
+        byClient: this.store.episodesByClient(),
       },
       tags: [...tagCounts.entries()]
         .map(([tag, count]) => ({ tag, count }))

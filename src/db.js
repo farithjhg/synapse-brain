@@ -58,10 +58,28 @@ CREATE TABLE IF NOT EXISTS episodes (
   score      REAL,
   source     TEXT NOT NULL,
   latency_ms INTEGER NOT NULL,
-  created_at INTEGER NOT NULL
+  created_at INTEGER NOT NULL,
+  client     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_episodes_created ON episodes(created_at);
+
+-- Hints: ideas, tips and where work stopped, left by agents for later ones.
+-- Never facts: they don't answer recall, they travel next to it.
+CREATE TABLE IF NOT EXISTS hints (
+  id         TEXT PRIMARY KEY,
+  kind       TEXT NOT NULL,
+  text       TEXT NOT NULL,
+  scope      TEXT NOT NULL DEFAULT '',
+  about      TEXT REFERENCES neurons(id) ON DELETE SET NULL,
+  status     TEXT NOT NULL DEFAULT 'open',
+  note       TEXT NOT NULL DEFAULT '',
+  shown      INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hints_scope ON hints(scope, status);
 
 -- Context graph: entities named in facts, and which facts mention them.
 CREATE TABLE IF NOT EXISTS entities (
@@ -256,6 +274,23 @@ function mapEpisode(row) {
     source: row.source,
     latencyMs: row.latency_ms,
     createdAt: row.created_at,
+    client: row.client ?? '',
+  }
+}
+
+function mapHint(row) {
+  if (!row) return null
+  return {
+    id: row.id,
+    kind: row.kind,
+    text: row.text,
+    scope: row.scope ?? '',
+    about: row.about ?? null,
+    status: row.status,
+    note: row.note ?? '',
+    shown: row.shown ?? 0,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
   }
 }
 
@@ -339,9 +374,21 @@ export class Store {
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
       addEpisode: this.db.prepare(`
-        INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        INSERT INTO episodes (id, query, matched_id, score, source, latency_ms, created_at, client)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
+      insertHint: this.db.prepare(`
+        INSERT INTO hints (id, kind, text, scope, about, status, note, shown, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+      `),
+      getHint: this.db.prepare('SELECT * FROM hints WHERE id = ?'),
+      hintsIn: this.db.prepare('SELECT * FROM hints WHERE scope IN (?, ?) ORDER BY created_at DESC LIMIT ?'),
+      setHintStatus: this.db.prepare('UPDATE hints SET status = ?, note = ?, updated_at = ? WHERE id = ?'),
+      hintShown: this.db.prepare('UPDATE hints SET shown = shown + 1 WHERE id = ?'),
+      countHints: this.db.prepare("SELECT kind, status, COUNT(*) AS n FROM hints WHERE scope IN (?, ?) GROUP BY kind, status"),
+      episodesByClient: this.db.prepare(
+        'SELECT client, source, COUNT(*) AS n FROM episodes GROUP BY client, source',
+      ),
       recentEpisodes: this.db.prepare(
         'SELECT * FROM episodes ORDER BY created_at DESC LIMIT ?',
       ),
@@ -398,6 +445,9 @@ export class Store {
     // Memory per project (0.3): every fact taught before it is global.
     if (!columns.has('scope')) this.db.exec("ALTER TABLE neurons ADD COLUMN scope TEXT NOT NULL DEFAULT ''")
     this.db.exec('CREATE INDEX IF NOT EXISTS idx_neurons_scope ON neurons(scope)')
+    // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
+    const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
+    if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
   }
 
   /**
@@ -585,8 +635,49 @@ export class Store {
       episode.source,
       episode.latencyMs,
       episode.createdAt,
+      episode.client ?? '',
     )
     return episode
+  }
+
+  addHint(hint) {
+    this.statements.insertHint.run(hint.id, hint.kind, hint.text, hint.scope ?? '', hint.about ?? null, hint.status ?? 'open', hint.note ?? '', hint.createdAt, hint.updatedAt ?? hint.createdAt)
+    return hint
+  }
+
+  getHint(id) {
+    return mapHint(this.statements.getHint.get(id))
+  }
+
+  /** Hints of a project and the global ones ('' twice for global only), newest first. */
+  hintsIn(scope, limit = 500) {
+    return this.statements.hintsIn.all(scope ?? '', '', bounded(limit, 500, 1, 5000)).map(mapHint)
+  }
+
+  setHintStatus(id, status, note, now) {
+    return this.statements.setHintStatus.run(status, note ?? '', now, id).changes
+  }
+
+  hintShown(id) {
+    this.statements.hintShown.run(id)
+  }
+
+  /** { idea: { open: 2, adopted: 1 }, ... } for a project and the global hints. */
+  countHints(scope) {
+    const counts = {}
+    for (const row of this.statements.countHints.all(scope ?? '', '')) (counts[row.kind] ??= {})[row.status] = row.n
+    return counts
+  }
+
+  /** Recalls per MCP client ('' when the client did not say who it is), split by how each ended. */
+  episodesByClient() {
+    const byClient = {}
+    for (const row of this.statements.episodesByClient.all()) {
+      const entry = (byClient[row.client || 'unknown'] ??= { recalls: 0 })
+      entry.recalls += row.n
+      entry[row.source] = (entry[row.source] ?? 0) + row.n
+    }
+    return byClient
   }
 
   recentEpisodes(limit = 20) {

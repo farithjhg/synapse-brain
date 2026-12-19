@@ -15,7 +15,7 @@ import { windowsCommandLine } from './winshell.js'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
-import { knownClients, readEntry } from './init.js'
+import { hookCliPath, hookReminder, isSynapseHook, isSynapseRunHook, knownClients, readEntry } from './init.js'
 import { readAutostart } from './autostart.js'
 
 /** The PATH macOS and Linux desktops give apps opened from the Dock or a menu. */
@@ -170,6 +170,7 @@ export async function runDoctor(options = {}) {
     logDir,
     dashboard = 'http://127.0.0.1:4319',
     fetchOk = defaultFetch,
+    runHook = defaultRunHook,
   } = options
   const results = []
   const started = new Map()
@@ -196,6 +197,11 @@ export async function runDoctor(options = {}) {
     )
   }
 
+  // Claude Code's hooks: without them, memory depends on the agent remembering to use it.
+  const claude = results.find((result) => result.id === 'claude-code' && result.status === 'ok')
+  const settingsFile = knownClients({ home, platform, env }).find((client) => client.id === 'claude-code')?.settings
+  if (claude && settingsFile) results.push(await checkClaudeHooks(settingsFile, { platform, runHook }))
+
   const login = readAutostart({ home, platform, env, logDir: logDir ?? home })
   if (login) {
     const base = { id: 'dashboard-login', name: 'Memory map at login' }
@@ -210,6 +216,64 @@ export async function runDoctor(options = {}) {
     }
   }
   return { checkedAt: new Date().toISOString(), results }
+}
+
+/** Run a hook command as Claude Code does (sh, JSON on stdin); resolves to its exit code, or an error message. */
+function defaultRunHook(command, input, timeout = 10000) {
+  return new Promise((resolve) => {
+    const child = spawn('sh', ['-c', command], { stdio: ['pipe', 'ignore', 'pipe'] })
+    let stderr = ''
+    const timer = setTimeout(() => {
+      child.kill()
+      resolve({ code: null, error: `no answer in ${timeout / 1000} s` })
+    }, timeout)
+    child.stderr.on('data', (chunk) => (stderr += chunk))
+    child.on('error', (error) => {
+      clearTimeout(timer)
+      resolve({ code: null, error: error.message })
+    })
+    child.on('close', (code) => {
+      clearTimeout(timer)
+      resolve({ code, error: stderr.trim().split('\n').filter((line) => !/ExperimentalWarning|--trace-warnings/.test(line)).at(-1) ?? '' })
+    })
+    child.stdin.end(JSON.stringify(input))
+  })
+}
+
+/**
+ * Whether Claude Code has Synapse's three hooks, current, and whether the
+ * prompt hook starts: the reminder, the recall with each message, and the
+ * next step asked for before a session that changed files stops.
+ */
+export async function checkClaudeHooks(file, { platform = process.platform, runHook = defaultRunHook, exists = existsSync } = {}) {
+  const base = { id: 'claude-hooks', name: 'Claude Code hooks' }
+  let settings
+  try {
+    settings = JSON.parse(readFileSync(file, 'utf8'))
+  } catch {
+    return { ...base, status: 'fail', detail: 'no hooks: memory depends on the agent remembering to use it', fix: FIX }
+  }
+  const all = (event) => (Array.isArray(settings?.hooks?.[event]) ? settings.hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : []))
+  const reminder = all('UserPromptSubmit').find(isSynapseHook)
+  const prompt = all('UserPromptSubmit').find((hook) => isSynapseRunHook(hook, 'prompt'))
+  const stop = all('Stop').find((hook) => isSynapseRunHook(hook, 'stop'))
+  const missing = [!prompt && 'recall with each message', !stop && 'next step before stopping', !reminder && 'reminder'].filter(Boolean)
+  if (missing.length) return { ...base, status: 'fail', detail: `missing: ${missing.join(', ')}; memory depends on the agent remembering to use it`, fix: FIX }
+  if (!reminder.command.includes(hookReminder().slice(0, 60)) || !reminder.command.includes('hint')) {
+    return { ...base, status: 'fail', detail: 'from an older version: the reminder says nothing about hints', fix: FIX }
+  }
+  // The package copy the hooks run with node directly can go with the npm cache.
+  const copy = [prompt, stop].map((hook) => hookCliPath(hook.command)).find((path) => path && !exists(path))
+  if (copy) {
+    const effect = platform === 'win32' ? "the hooks don't run" : 'they fall back to npx, about a second per message'
+    return { ...base, status: 'fail', detail: `the hooks' copy of Synapse is gone (${copy}): ${effect}`, fix: FIX }
+  }
+  // An empty prompt opens no memory: this only checks that the command starts.
+  if (platform !== 'win32') {
+    const outcome = await runHook(prompt.command, { prompt: '', session_id: '' })
+    if (outcome.code !== 0) return { ...base, status: 'fail', detail: `the recall hook doesn't start: ${outcome.error || `exit ${outcome.code}`}`, fix: FIX }
+  }
+  return { ...base, status: 'ok', detail: 'reminder, recall with each message, next step before stopping' }
 }
 
 /** The apps that fail, for a notification: "Cursor and Codex". */

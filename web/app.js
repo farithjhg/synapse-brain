@@ -815,6 +815,7 @@ async function refresh({ silent = true } = {}) {
       api('api/proposals'),
     ])
     renderProposals(queue)
+    api('api/hints').then(renderHints, () => {})
     if (state.offline) {
       state.offline = false
       $('#live').classList.remove('offline')
@@ -1291,6 +1292,45 @@ const KIND_LABEL = {
   flagged: 'Flagged wrong',
   promote: 'Make it a rule',
   conflict: 'May be replaced',
+}
+
+const HINT_LABEL = { next: 'Next step', idea: 'Idea', tip: 'Tip' }
+// What each kind can become: an idea is adopted or dropped, a next step or a tip is done.
+const HINT_ACTIONS = { idea: [['adopted', 'Adopt'], ['dropped', 'Drop']], next: [['done', 'Done']], tip: [['done', 'No longer needed']] }
+
+function renderHints(data) {
+  const list = $('#hints')
+  const hints = data?.hints ?? []
+  $('#hints-hint').textContent = hints.length ? `${hints.length} open` : 'none'
+  list.replaceChildren()
+  if (!hints.length) {
+    list.append(el('li', 'feed-empty', 'No open hints. Agents leave ideas, tips and the next step here.'))
+    return
+  }
+  for (const hint of hints) {
+    const item = el('li', 'review-item hint-item')
+    item.append(el('span', `review-kind ${hint.kind}`, `${HINT_LABEL[hint.kind] ?? hint.kind} · ${hint.left}`))
+    item.append(el('p', 'review-subject', hint.text))
+    const actions = el('div', 'review-actions')
+    for (const [status, label] of HINT_ACTIONS[hint.kind] ?? [['done', 'Done']]) {
+      const button = el('button', 'btn subtle', label)
+      button.type = 'button'
+      button.addEventListener('click', async () => {
+        for (const other of actions.querySelectorAll('button')) other.disabled = true
+        try {
+          await api('api/hints', { method: 'POST', body: JSON.stringify({ id: hint.id, status }) })
+          showToast(label)
+          renderHints(await api('api/hints'))
+        } catch (error) {
+          showToast(error.message, 'error')
+          for (const other of actions.querySelectorAll('button')) other.disabled = false
+        }
+      })
+      actions.append(button)
+    }
+    item.append(actions)
+    list.append(item)
+  }
 }
 
 const APPLY_LABEL = { stale: 'Move to history', flagged: 'Move to history', outdated: 'Confirm', lookalike: 'Same fact: merge', promote: 'Write the rule', conflict: 'Use the newer one' }

@@ -34,6 +34,12 @@ Memory is kept per project. Facts about a project (its conventions, setup, decis
 
 A recalled answer says how long ago it was taught. If it is old and about something that changes (versions, owners, processes, prices), check with the user before relying on it.
 
+Hints (ideas, tips, next steps) sit next to the facts, for the agents that come later. They never answer recall; recall carries the open ones that fit the question in hints, and the first recall of a session also carries where the last one stopped. Leave them with hint add, written in the user's language:
+- idea: a possible use case or improvement worth the user's decision: one the user brings up (even if a similar one is noted), or, for a new project once the basic flow works, a few you see.
+- tip: practical advice that will save the next agent time.
+- next: what was done and what comes next, when the user says so or you stop with work unfinished. A new next closes the one before.
+Mention ideas to the user rather than acting on them. When a hint is adopted, dropped or done, call hint resolve; an adopted idea that became a decision is also worth remembering as a fact.
+
 After recall returns a fact, call feedback with its id: helpful (it was right and you used it; a fact you taught in this task doesn't count), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). wrong and outdated take it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
 
 const READ_ONLY_NOTE = `
@@ -229,6 +235,28 @@ const TOOLS = [
     annotations: { readOnlyHint: false, openWorldHint: false },
   },
   {
+    name: 'hint',
+    title: 'Leave or resolve a hint',
+    description: 'Ideas, tips and next steps for later agents, kept apart from facts. add: kind idea (a possible use case or improvement), tip (practical advice) or next (where work stopped; replaces the open one). list: open hints of this project. resolve: say a hint was adopted, dropped or done.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['add', 'list', 'resolve'], description: 'Default add.' },
+        kind: { type: 'string', enum: ['idea', 'tip', 'next'], description: 'add: the kind of hint. list: only this kind.' },
+        text: { type: 'string', description: 'add: the hint, self-contained, e.g. "Use case: dub the user\'s courses into English with their own cloned voice."' },
+        about: { type: 'string', description: 'add, optional: the fact id (n_...) the hint is about; it then travels with that fact.' },
+        id: { type: 'string', description: 'resolve: the hint id (t_...).' },
+        status: { type: 'string', enum: ['open', 'adopted', 'dropped', 'done', 'all'], description: 'resolve: what became of it. list: which to show (default open).' },
+        note: { type: 'string', description: 'resolve, optional: why.' },
+        scope: { type: 'string', enum: ['project', 'global'], description: 'Default project.' },
+        project: { type: 'string', description: 'Optional: the project folder or git remote; defaults to the repository Synapse was started in.' },
+        limit: { type: 'number', description: 'list: how many (default 20).' },
+      },
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+  },
+  {
     name: 'forget',
     title: 'Forget a fact',
     description: 'Permanently delete a fact with its synapses and history, or one history entry (h_...).',
@@ -260,13 +288,14 @@ function toolsFor(readOnly) {
   )
 }
 
-async function callTool(name, args, brain, readOnly = false) {
-  if (readOnly && (WRITE_TOOLS.has(name) || (name === 'review' && (args.action ?? 'list') !== 'list'))) {
-    throw new Error(`memory is read-only here, so ${name === 'review' ? `review ${args.action}` : name} is not available. Tell the user instead.`)
+async function callTool(name, args, brain, readOnly = false, client = '', trail = false) {
+  const partly = (name === 'review' && (args.action ?? 'list') !== 'list') || (name === 'hint' && (args.action ?? 'add') !== 'list')
+  if (readOnly && (WRITE_TOOLS.has(name) || partly)) {
+    throw new Error(`memory is read-only here, so ${partly ? `${name} ${args.action ?? 'add'}` : name} is not available. Tell the user instead.`)
   }
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, ...(readOnly ? { learn: false } : {}) })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, client, trail, ...(readOnly ? { learn: false } : {}) })
     case 'remember':
       return brain.remember(args)
     case 'search':
@@ -277,6 +306,8 @@ async function callTool(name, args, brain, readOnly = false) {
       return brain.stats()
     case 'dream':
       return brain.dream()
+    case 'hint':
+      return brain.hint(args)
     case 'forget':
       return brain.forget(args.id)
     case 'traverse':
@@ -290,17 +321,36 @@ async function callTool(name, args, brain, readOnly = false) {
   }
 }
 
+/** "claude-code 2.1.3" from an initialize's clientInfo; '' when it names no client. */
+export function clientLabel(clientInfo) {
+  const part = (value) => String(value ?? '').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 60)
+  const name = part(clientInfo?.name)
+  if (!name) return ''
+  const version = part(clientInfo?.version)
+  return version ? `${name} ${version}` : name
+}
+
+/** At most this many HTTP sessions keep their client's name; the oldest is dropped first. */
+const MAX_CLIENT_SESSIONS = 1000
+
 /**
  * The JSON-RPC handler shared by the stdio and HTTP transports. Returns the
  * reply for a request, or null for a notification.
+ *
+ * `context.session` names the connection a message came on: nothing over
+ * stdio (one client per process), the Mcp-Session-Id over HTTP. The client
+ * that a connection's initialize names is recorded with each of its recalls.
  */
 export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS, readOnly }) {
+  const clients = new Map() // session ('' over stdio) -> client label
+  const recalled = new Set() // sessions that already had their first recall (it carries the trail)
   const ok = (id, result) => ({ jsonrpc: '2.0', id, result })
   // Given here, or from the config (SYNAPSE_READ_ONLY, or mcp.readOnly), read live.
   const isReadOnly = () => (readOnly !== undefined ? Boolean(readOnly) : Boolean(brain?.config?.mcp?.readOnly))
   const fail = (id, code, message) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } })
 
-  return async function handle(message) {
+  return async function handle(message, context = {}) {
+    const session = String(context.session ?? '')
     if (!message || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
       return message?.id !== undefined ? fail(message.id, -32600, 'Invalid Request') : null
     }
@@ -310,6 +360,14 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
 
     switch (method) {
       case 'initialize': {
+        clients.delete(session)
+        clients.set(session, clientLabel(params?.clientInfo))
+        recalled.delete(session)
+        if (clients.size > MAX_CLIENT_SESSIONS) {
+          const oldest = clients.keys().next().value
+          clients.delete(oldest)
+          recalled.delete(oldest)
+        }
         const requested = params?.protocolVersion
         return ok(id, {
           protocolVersion: SUPPORTED_VERSIONS.has(requested) ? requested : LATEST,
@@ -326,7 +384,9 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
       case 'tools/call': {
         const name = params?.name
         try {
-          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly())))
+          const trail = name === 'recall' && !recalled.has(session)
+          if (trail) recalled.add(session)
+          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly(), clients.get(session) ?? '', trail)))
         } catch (error) {
           console.error(`[synapse] tool ${name} failed: ${error?.message ?? error}`)
           return ok(id, errorResult(error?.message ?? String(error)))

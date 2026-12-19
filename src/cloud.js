@@ -401,10 +401,15 @@ export function createCloudServer({ config, options = {} }) {
     if (!calls.allow(account.id, Date.now(), Math.max(1, items.length))) {
       return send(response, 429, { error: 'Too many requests for this memory; slow down.' }, { 'retry-after': '30' })
     }
+    // An initialize opens a session: its id comes back in Mcp-Session-Id and
+    // the client sends it with each later message, so a recall can be put
+    // down to the client that initialize named. Nothing else depends on it.
+    const opens = items.some((item) => item?.method === 'initialize')
+    const session = opens ? randomBytes(16).toString('hex') : String(request.headers['mcp-session-id'] ?? '').slice(0, 128)
     const replies = await withMemory(account, async ({ mcp }) => {
       const out = []
       for (const item of items) {
-        const reply = await mcp(item)
+        const reply = await mcp(item, { session })
         if (reply) out.push(reply)
       }
       return out
@@ -414,7 +419,7 @@ export function createCloudServer({ config, options = {} }) {
       response.writeHead(202, SECURITY_HEADERS)
       return response.end()
     }
-    return send(response, 200, Array.isArray(message) ? replies : replies[0])
+    return send(response, 200, Array.isArray(message) ? replies : replies[0], opens ? { 'mcp-session-id': session } : {})
   }
 
   async function handleMemoryPage(request, response, account, token, rest, url) {

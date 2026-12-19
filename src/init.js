@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process'
 import { windowsCommandLine } from './winshell.js'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, sep } from 'node:path'
+import { delimiter, dirname, join, posix, sep, win32 } from 'node:path'
 import { ROOT, synapseHome } from './config.js'
 import { autostartPlan, doctorTimerPlan, setupAutostart, setupDoctorTimer } from './autostart.js'
 
@@ -320,6 +320,8 @@ export function memoryNote(name = 'synapse', { tools = 'claude-code' } = {}) {
     '## Memory',
     '',
     `Your long-term memory is Synapse (${where} \`${tool('recall')}\` and \`${tool('search')}\`). Before starting a task, recall the user's preferences and the project's conventions, decisions and people that apply to it. When you learn a durable fact, \`${tool('remember')}\` it.`,
+    '',
+    `Recall also brings hints left by earlier sessions: the next step, ideas and tips. Start from the next step, mention ideas to the user, follow tips. Leave hints with \`${tool('hint')}\`, in the user's language: when the user says what is done or what comes next, or you stop with work unfinished, kind \`next\`; a use case or improvement the user brings up (even if a similar one is noted) or you see, kind \`idea\`; a lesson that will save the next agent time, kind \`tip\`.`,
     END,
   ].join('\n')
 }
@@ -370,7 +372,8 @@ export function setupClaudeMd({ home = homedir(), file = join(home, '.claude', '
 export function hookReminder(name = 'synapse', { tools = 'claude-code' } = {}) {
   const lookup = tools === 'claude-code' ? `mcp__${name}__recall or mcp__${name}__search` : `recall (or search) from the ${name} MCP server`
   const store = tools === 'claude-code' ? `mcp__${name}__remember` : 'its remember tool'
-  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. When you learn a durable fact, call ${store}. If the ${name} tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.`
+  const hint = tools === 'claude-code' ? `mcp__${name}__hint` : 'its hint tool'
+  return `Synapse memory: when this message starts a task, or a step needs something the user may have told you before, call ${lookup} for the preferences, conventions, decisions and people that apply to it. A reply that needs none of that needs no recall. Use the hints recall brings (next step, ideas, tips). When this message says what is done or what comes next, or you stop with work unfinished, call ${hint} with kind next; a use case the user brings up or a lesson worth keeping is kind idea or tip. Write hints in the language of the user. When you learn a durable fact, call ${store}. If the ${name} tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.`
 }
 
 /**
@@ -384,7 +387,51 @@ export function hookCommand(name = 'synapse', options = {}) {
   return `echo '${text}'`
 }
 
-const isSynapseHook = (hook) => typeof hook?.command === 'string' && hook.command.startsWith("echo 'Synapse memory:")
+export const isSynapseHook = (hook) => typeof hook?.command === 'string' && hook.command.startsWith("echo 'Synapse memory:")
+// `synapse hook prompt` / `synapse hook stop`, however Synapse is launched.
+export const isSynapseRunHook = (hook, kind) => typeof hook?.command === 'string' && hook.command.endsWith(` hook ${kind}`) && /synapse-brain|cli\.js/.test(hook.command)
+
+/**
+ * The shell command that runs `synapse hook <kind>` the way the app starts
+ * Synapse (`server`, from serverCommand): this checkout's cli.js, or npx,
+ * with the PATH saved for it. Claude Code runs hooks in sh (Git Bash on
+ * Windows). null when a path can't be quoted safely; the reminder still works.
+ *
+ * npx takes most of a second to start, on every message, so when init runs
+ * from an installed package (npx's cache or node_modules) the hook runs that
+ * package's cli.js with node directly, about 100 ms. Rerunning init with
+ * @latest updates that copy in place. In sh, if the copy is gone (the npm
+ * cache was cleared), the hook falls back to npx; Windows, where the hook may
+ * run in PowerShell, gets node alone, and doctor says when the copy is gone.
+ */
+export function hookRunCommand(server, kind, { root = ROOT, platform = process.platform, exists = existsSync } = {}) {
+  if (!server?.command || !Array.isArray(server.args) || server.args.at(-1) !== 'mcp') return null
+  const viaNpx = /(^|[\\/])npx(\.cmd)?$/i.test(server.command)
+  // PowerShell (Windows without Git Bash) can't start a quoted path: a Windows node runs bare.
+  const command = /^[a-z]:\\/i.test(server.command) && /node(\.exe)?$/i.test(server.command) ? 'node' : server.command
+  // npx would ask the registry on every message; the cached package will do.
+  const parts = [command, ...(viaNpx ? ['--prefer-offline'] : []), ...server.args.slice(0, -1), 'hook', kind]
+  const unsafe = (part) => /["`$\n]/.test(part)
+  // Inside double quotes sh still expands $ and ` and ends at ": refuse those.
+  if ([...parts, server.env?.PATH ?? ''].some(unsafe)) return null
+  const quote = (part) => (/^[\w@./:=+-]+$/.test(part) ? part : `"${part}"`)
+  const path = server.env?.PATH ? `PATH=${quote(server.env.PATH)} ` : ''
+  const cli = viaNpx && /[\\/](_npx|node_modules)[\\/]/.test(root) ? (platform === 'win32' ? win32 : posix).join(root, 'src', 'cli.js') : null
+  if (cli && exists(cli) && !unsafe(cli)) {
+    const direct = `node ${quote(cli)} hook ${kind}`
+    if (platform === 'win32') return direct
+    return `[ -f ${quote(cli)} ] && ${path}${direct} || ${path}${parts.map(quote).join(' ')}`
+  }
+  return `${path}${parts.map(quote).join(' ')}`
+}
+
+/** The package copy a hook runs directly (see hookRunCommand), or null. */
+export function hookCliPath(command) {
+  const match = /node ("[^"]+cli\.js"|\S+cli\.js) hook (?:prompt|stop)/.exec(String(command ?? ''))
+  if (!match) return null
+  const path = match[1].replace(/^"|"$/g, '')
+  return /[\\/](_npx|node_modules)[\\/]/.test(path) ? path : null
+}
 
 /**
  * Add or refresh a UserPromptSubmit hook that reminds the agent to use Synapse
@@ -393,7 +440,7 @@ const isSynapseHook = (hook) => typeof hook?.command === 'string' && hook.comman
  * and also adds a command's output to the model's context. Other settings and
  * hooks are kept; a file that is not valid JSON is left alone.
  */
-export function setupClaudeHook({ file, name = 'synapse', dryRun = false, tools = 'claude-code' }) {
+export function setupClaudeHook({ file, name = 'synapse', dryRun = false, tools = 'claude-code', server = null }) {
   let settings = {}
   if (existsSync(file)) {
     const text = readFileSync(file, 'utf8')
@@ -404,19 +451,35 @@ export function setupClaudeHook({ file, name = 'synapse', dryRun = false, tools 
     }
     if (!settings || typeof settings !== 'object' || Array.isArray(settings)) return { status: 'error', detail: `${file} is not a JSON object, left unchanged` }
   }
-  const command = hookCommand(name, { tools })
+  // Claude Code also gets the hooks that do the work themselves: recall with
+  // each message, and a next step asked for before a session that changed
+  // files stops. The reminder stays, apart, in case Node can't start.
+  const prompt = tools === 'claude-code' ? hookRunCommand(server, 'prompt') : null
+  const stop = tools === 'claude-code' ? hookRunCommand(server, 'stop') : null
+  const wanted = {
+    UserPromptSubmit: [{ type: 'command', command: hookCommand(name, { tools }) }, ...(prompt ? [{ type: 'command', command: prompt, timeout: 5 }] : [])],
+    Stop: stop ? [{ type: 'command', command: stop, timeout: 5 }] : [],
+  }
+  const ours = (hook, event) => isSynapseHook(hook) || isSynapseRunHook(hook, event === 'Stop' ? 'stop' : 'prompt')
   const hooks = settings.hooks && typeof settings.hooks === 'object' ? settings.hooks : {}
-  const groups = Array.isArray(hooks.UserPromptSubmit) ? hooks.UserPromptSubmit : []
-  const ours = groups.flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])).filter(isSynapseHook)
-  if (ours.length === 1 && ours[0].command === command) return { status: 'unchanged', detail: file }
-  if (dryRun) return { status: ours.length ? 'would-replace' : 'would-add', detail: file }
-  // Drop any older Synapse hook (an earlier wording), keep everyone else's.
-  const kept = groups
-    .map((group) => (Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((hook) => !isSynapseHook(hook)) } : group))
-    .filter((group) => !Array.isArray(group?.hooks) || group.hooks.length)
-  settings.hooks = { ...hooks, UserPromptSubmit: [...kept, { hooks: [{ type: 'command', command }] }] }
+  const current = (event) => (Array.isArray(hooks[event]) ? hooks[event] : []).flatMap((group) => (Array.isArray(group?.hooks) ? group.hooks : [])).filter((hook) => ours(hook, event))
+  const same = Object.entries(wanted).every(([event, list]) => JSON.stringify(current(event)) === JSON.stringify(list))
+  if (same) return { status: 'unchanged', detail: file }
+  const had = Object.keys(wanted).some((event) => current(event).length)
+  if (dryRun) return { status: had ? 'would-replace' : 'would-add', detail: file }
+  const next = { ...hooks }
+  for (const [event, list] of Object.entries(wanted)) {
+    // Drop any older Synapse hook (an earlier wording), keep everyone else's.
+    const kept = (Array.isArray(hooks[event]) ? hooks[event] : [])
+      .map((group) => (Array.isArray(group?.hooks) ? { ...group, hooks: group.hooks.filter((hook) => !ours(hook, event)) } : group))
+      .filter((group) => !Array.isArray(group?.hooks) || group.hooks.length)
+    const groups = [...kept, ...list.map((hook) => ({ hooks: [hook] }))]
+    if (groups.length) next[event] = groups
+    else delete next[event]
+  }
+  settings.hooks = next
   writeKeepingBackup(file, `${JSON.stringify(settings, null, 2)}\n`)
-  return { status: ours.length ? 'replaced' : 'added', detail: file }
+  return { status: had ? 'replaced' : 'added', detail: file }
 }
 
 /**
@@ -477,7 +540,7 @@ export function runInit(options = {}) {
     // The note can be skipped or lost in a long session; a hook reminds
     // Claude Code with every prompt.
     if (client.id === 'claude-code' && hook && detected && ready) {
-      results.push({ id: 'claude-hook', name: 'Claude Code hook', ...setupClaudeHook({ file: client.settings, name, dryRun }) })
+      results.push({ id: 'claude-hook', name: 'Claude Code hook', ...setupClaudeHook({ file: client.settings, name, dryRun, server }) })
     } else if (client.hook && hook && detected && ready) {
       const outcome = setupClaudeHook({ file: client.hook.file, name, dryRun, tools: client.hook.tools })
       const fresh = ['added', 'replaced', 'would-add', 'would-replace'].includes(outcome.status)
