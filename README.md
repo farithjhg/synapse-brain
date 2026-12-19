@@ -89,7 +89,7 @@ Measured on [ABCD](https://github.com/asappresearch/abcd), a public customer-sup
 | Keywords only | 6% | 77% | 52% |
 | With local embeddings (Ollama + EmbeddingGemma) | 57% | **86%** | 67% |
 
-**Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row).
+**Use embeddings.** Keyword-only recall is a fallback, not the product. Synapse uses Ollama automatically when it's running with the model (`ollama pull embeddinggemma`). Otherwise it falls back to keywords quietly and checks again every minute. Thresholds were tuned on ABCD's separate dev split. Reproduce with `scripts/abcd-mcp-eval.mjs` (set `EMBED=ollama` for the second row). Keyword recall also reads Spanish (filler words, word forms, accents): `scripts/spanish-recall-eval.mjs` measures it next to the same questions in English. Across languages, a Spanish question about a fact stored in English, it needs embeddings.
 
 **Speed** (`scripts/scale-bench.mjs`, synthetic facts, one laptop core):
 

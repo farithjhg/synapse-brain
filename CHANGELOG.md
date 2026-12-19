@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- **Keyword recall reads Spanish.** Without Ollama, "¿Qué versión de Python usamos?" didn't find "¿Qué versión de Python usa el proyecto?", and "¿Qué versión de Node usa el proyecto?" was answered with Python's: Spanish filler (de, el, qué, en, y…) counted as content, "usamos" never met "usa", and accents split "versión" from "version". Seen testing 0.4.0 from npm, where every recall in a Spanish session missed. A text that reads as Spanish (an ¿ or ¡, or more Spanish function words than English ones, names left out) now drops Spanish filler and goes through a light Spanish stemmer (usamos, usa and usar meet; so do despliegue and desplegar). Accents are folded everywhere. English text is read as before. On `scripts/spanish-recall-eval.mjs` (20 facts, 33 paraphrases, 16 look-alikes), Spanish went from 3 answered and 3 look-alikes answered to 20 and 2; the same set in English stays at 15 and 2. A Spanish question about a fact stored in English still needs embeddings. Stored phrase keys are recomputed once, on the first start, so a corrected Spanish fact still replaces the old one.
 - **The stop hook waits for a next step, not just any hint.** A tip or an idea left after the work let a session stop, so the next one had nowhere to start. Seen testing 0.4.0 from npm: a session closed the old next step, saved the user's idea and stopped, leaving no next step. Only a hint of kind `next` counts now.
 
 ## 0.4.0

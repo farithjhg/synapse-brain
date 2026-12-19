@@ -2,6 +2,7 @@ import { bounded } from './bounds.js'
 import { DatabaseSync } from 'node:sqlite'
 import { chmodSync, closeSync, existsSync, openSync } from 'node:fs'
 import { randomBytes } from 'node:crypto'
+import { phraseKey } from './embed.js'
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -448,6 +449,35 @@ export class Store {
     // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
     const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
     if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
+    this._rekeyPhrases()
+  }
+
+  /**
+   * A question's phrase key (exact matches, and the same question taught
+   * again) depends on how text is read. When that changes (0.4.1: Spanish
+   * filler words, accents folded), stored keys are recomputed once, so a
+   * question asked again still meets its fact.
+   */
+  _rekeyPhrases() {
+    const version = '2'
+    const current = () => this.db.prepare("SELECT value FROM meta WHERE key = 'phrase_key_version'").get()?.value
+    if (current() === version) return
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      // Another process may have done it while this one waited for the lock.
+      if (current() !== version) {
+        const update = this.db.prepare('UPDATE neurons SET phrase_key = ? WHERE id = ?')
+        for (const row of this.db.prepare('SELECT id, question, phrase_key FROM neurons').all()) {
+          const key = phraseKey(row.question)
+          if (key !== row.phrase_key) update.run(key, row.id)
+        }
+        this.db.prepare("INSERT INTO meta (key, value) VALUES ('phrase_key_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(version)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   /**

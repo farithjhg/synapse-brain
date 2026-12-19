@@ -29,14 +29,83 @@ export function normalizeText(text) {
     .trim()
 }
 
-function rawWords(text) {
+/**
+ * Spanish function words: articles, prepositions, pronouns, question words and
+ * the forms of ser, estar, haber, tener, poder, deber and hacer, as the English
+ * list has is, have, can, should and do. Dropped only from Spanish text (see
+ * isSpanish), so "Al", "son" or "sin" in English keep their meaning.
+ */
+const SPANISH_STOPWORDS = new Set(
+  `a al algo algun alguna algunas alguno algunos ante antes aquel aquella aquello asi aun cada casi como con contra cual cuales cuando cuanto cuanta cuantas cuantos de del desde donde dos e el ella ellas ello ellos en entre era eran eres es esa esas ese eso esos esta estaba estado estamos estan estar estas este esto estos estoy fue fueron ha habia han has hay he hemos la las le les lo los me mi mis mucho mucha muchos muy mas nada ni no nos nosotros nuestra nuestras nuestro nuestros o os otra otras otro otros para pero poco por porque que quien quienes se sea ser si sin sino sobre solo son su sus tambien tan te tiene tienen tengo tenemos tener todo toda todos todas tu tus un una unas uno unos usted ustedes vosotros vuestra vuestro y ya yo puede pueden puedo podemos poder debe deben debo debemos deberia hace hacen hago hacemos hacer hay cosa cosas`
+    .split(/\s+/)
+    .filter(Boolean),
+)
+// Words that say a text is Spanish, and English ones that say it is not.
+const SPANISH_MARKERS = new Set('el la los las del que y en es de se por para con una un como donde cual quien cuando cuanto esta estan hay lo al su sus mi nuestro nuestra usamos tenemos'.split(' '))
+const ENGLISH_MARKERS = new Set('the a an of to in on for is are was were what where who how when which does do did with and or my your our it this that be have has'.split(' '))
+
+/** Accents folded: "versión" and "version" are one word. ñ stays. */
+function foldAccents(word) {
+  return /[\u00c0-\u024f]/.test(word) ? word.replace(/ñ/g, '\u0000').normalize('NFD').replace(/\p{M}/gu, '').replace(/\u0000/g, 'ñ') : word
+}
+
+/**
+ * Whether a text reads as Spanish: an inverted question or exclamation mark,
+ * or at least two Spanish function words and more of them than English ones.
+ * Conservative on purpose: English text must never get Spanish rules.
+ */
+export function isSpanish(text) {
+  const source = String(text ?? '').normalize('NFKC')
+  if (/[¿¡]/.test(source)) return true
+  const spanish = new Set()
+  let english = 0
+  for (const match of source.matchAll(/[\p{L}\p{N}]+/gu)) {
+    // A capitalised word inside a sentence is a name ("Al Green", "El Paso").
+    const before = source.slice(Math.max(0, match.index - 8), match.index)
+    const start = (match.index < 8 && !before.trim()) || /[.!?:;\n]\s*$/.test(before)
+    if (!start && /^\p{Lu}/u.test(match[0])) continue
+    const word = foldAccents(match[0].toLowerCase())
+    if (SPANISH_MARKERS.has(word)) spanish.add(word)
+    if (ENGLISH_MARKERS.has(word)) english += 1
+  }
+  return spanish.size >= 2 && spanish.size > english
+}
+
+function rawWords(text, spanish = isSpanish(text)) {
   const words = []
   for (const match of normalizeText(text).matchAll(WORD_RE)) {
-    const word = match[0].replace(/'/g, '')
-    if (!word || STOPWORDS.has(word)) continue
+    const word = foldAccents(match[0].replace(/'/g, ''))
+    if (!word || STOPWORDS.has(word) || (spanish && SPANISH_STOPWORDS.has(word))) continue
     words.push(word)
   }
   return words
+}
+
+// Longest first. Verb endings, past participles and plurals: usamos, usan and
+// usar meet; so do guardamos and guardan, ejecuto and ejecutan.
+const SPANISH_SUFFIXES = [
+  'aciones', 'iciones', 'amientos', 'imientos', 'amiento', 'imiento', 'acion', 'icion', 'mente',
+  'ariamos', 'eriamos', 'iriamos', 'aremos', 'eremos', 'iremos', 'abamos', 'aramos', 'ieramos',
+  'ieron', 'aron', 'iendo', 'ando', 'aban', 'ados', 'adas', 'idos', 'idas', 'amos', 'emos', 'imos',
+  'aste', 'iste', 'aria', 'eria', 'iria', 'ado', 'ada', 'ido', 'ida', 'aba', 'ar', 'er', 'ir',
+  'an', 'en', 'as', 'es', 'os', 'a', 'e', 'o',
+]
+
+/**
+ * A light Spanish stemmer for Spanish text: verb endings, participles,
+ * plurals and gender come off, so the forms of a word meet. At least two
+ * letters stay. A loanword plural ("scripts", "tests") loses its s.
+ */
+export function stemSpanish(word) {
+  if (word.length < 3 || !/^[a-zñ]+$/.test(word)) return word
+  let w = word
+  const suffix = SPANISH_SUFFIXES.find((ending) => word.endsWith(ending) && word.length - ending.length >= 2)
+  if (suffix) w = word.slice(0, -suffix.length)
+  else if (/[^aeious]s$/.test(word)) w = word.slice(0, -1)
+  // Spelling and stem changes: despliegue and desplegar, busque and buscar,
+  // prueba and probar, prefiere and preferir.
+  if (w.length > 3) w = w.replace(/gu$/, 'g').replace(/qu$/, 'c')
+  return w.replace(/(?<=[^aeiougq])ie(?=[^aeiou])/g, 'e').replace(/(?<=[^aeiougq])ue(?=[^aeiou])/g, 'o')
 }
 
 /**
@@ -69,11 +138,12 @@ export function stem(word) {
 }
 
 /** Feature set for lexical scoring and hashing. */
-export function tokenize(text) {
-  const words = rawWords(text)
+export function tokenize(text, { spanish = isSpanish(text) } = {}) {
+  const stemOf = spanish ? stemSpanish : stem
+  const words = rawWords(text, spanish)
   const tokens = new Set()
   for (const word of words) {
-    tokens.add(`w:${stem(word)}`)
+    tokens.add(`w:${stemOf(word)}`)
     if (word.length >= 4 && !CJK_RE.test(word)) {
       for (let i = 0; i <= word.length - 3; i += 1) tokens.add(`c:${word.slice(i, i + 3)}`)
     }
@@ -82,7 +152,7 @@ export function tokenize(text) {
     }
   }
   for (let i = 0; i < words.length - 1; i += 1) {
-    tokens.add(`b:${stem(words[i])}_${stem(words[i + 1])}`)
+    tokens.add(`b:${stemOf(words[i])}_${stemOf(words[i + 1])}`)
   }
   return tokens
 }
@@ -198,8 +268,8 @@ export function phraseKey(text) {
 }
 
 /** Only the word-level features, used for precision-oriented lexical scoring. */
-export function wordTokens(text) {
-  return new Set([...tokenize(text)].filter((token) => token.startsWith('w:')))
+export function wordTokens(text, options) {
+  return new Set([...tokenize(text, options)].filter((token) => token.startsWith('w:')))
 }
 
 /**
@@ -209,12 +279,14 @@ export function wordTokens(text) {
  */
 export function properNouns(text) {
   const set = new Set()
+  const spanish = isSpanish(text)
   for (const match of String(text ?? '').matchAll(/(?<![\p{L}\p{N}])[\p{Lu}][\p{L}\p{N}._-]{1,}/gu)) {
-    if (match.index === 0) continue
-    const word = match[0].toLowerCase().replace(/[._-]+$/, '')
-    if (!word || STOPWORDS.has(word)) continue
+    // After ¿ or ¡ a capital only starts the question.
+    if (match.index === 0 || /^[\s¿¡"“(]*$/.test(String(text).slice(0, match.index))) continue
+    const word = foldAccents(match[0].toLowerCase().replace(/[._-]+$/, ''))
+    if (!word || STOPWORDS.has(word) || (spanish && SPANISH_STOPWORDS.has(word))) continue
     set.add(word)
-    set.add(stem(word)) // so a stemmed word token still counts as this name
+    set.add(spanish ? stemSpanish(word) : stem(word)) // so a stemmed word token still counts as this name
   }
   return set
 }
@@ -224,8 +296,15 @@ const GENERIC_QUERY_WORDS = new Set(
   `capital city town country place name number date year time day month week color colour meaning definition example difference reason purpose thing people person type kind way work life world story best good bad large small long short high low new old first last next main important point fact question answer like want need know think make get use using used prefer favorite favourite tell say help please`.split(' '),
 )
 
+// The same in Spanish, by stem (see stemSpanish): an unseen "usamos" is no subject.
+const GENERIC_SPANISH = new Set(
+  `ciudad lugar pais nombre numero fecha año hora dia mes semana color significado definicion ejemplo diferencia razon motivo proposito persona gente tipo forma manera mejor bueno malo grande pequeño largo corto alto bajo nuevo viejo primero ultimo siguiente principal importante punto hecho pregunta respuesta querer quiero quieres queremos necesito necesitas necesitamos saber sabes sabemos pensar usar usamos usa usan uso utilizar utilizamos utiliza decir dime dices ayuda ayudar favor gustar gusta prefiere prefieres preferimos poner pongo ponemos trabajar trabajamos trabaja trabajan trabajo sacar sacamos obtener conseguir llevar tomar ir vamos`
+    .split(/\s+/)
+    .map((word) => stemSpanish(foldAccents(word))),
+)
+
 export function isGenericWord(word) {
-  return GENERIC_QUERY_WORDS.has(word)
+  return GENERIC_QUERY_WORDS.has(word) || GENERIC_SPANISH.has(word)
 }
 
 /**
@@ -246,7 +325,7 @@ export function acronymPairs(text) {
 }
 
 const SENTENCE_STARTERS = new Set(
-  'hi hello hey dear thanks thank please yes no ok okay so well also then now today yesterday tomorrow'.split(' '),
+  'hi hello hey dear thanks thank please yes no ok okay so well also then now today yesterday tomorrow hola gracias vale bueno pues entonces ahora hoy ayer mañana oye'.split(' '),
 )
 const NAME_CONNECTORS = new Set(['of', 'the', 'de', 'del', 'la', 'le', 'van', 'von', 'da', 'and', '&'])
 
