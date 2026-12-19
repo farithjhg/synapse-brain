@@ -41,6 +41,8 @@ import { addHint, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
+const NO_PROJECT_SCOPE = 'scope "project" needs a project, and none is known here (not inside a git repository, and no project given). Pass project with the folder or git remote it belongs to, or scope "global" if it holds everywhere.'
+
 const DAY_MS = 86_400_000
 
 /** "today", "3 days", "2 months", "1 year": how long ago, in words. */
@@ -710,6 +712,7 @@ export class Brain {
     this._syncConfig()
     const action = String(input.action ?? 'add')
     const scope = input.scope === 'global' ? '' : (this._projectOf(input) ?? '')
+    if (action === 'add' && input.scope === 'project' && !scope) throw new Error(NO_PROJECT_SCOPE)
     if (action === 'add') return addHint(this, input, { ago, scope })
     if (action === 'list') return listHints(this, input, { ago, scope })
     // The project's hints and the global ones: a global scope doesn't widen it.
@@ -1724,12 +1727,10 @@ export class Brain {
     const project = this._projectOf(input)
     const asked = String(input.scope ?? '').trim().toLowerCase()
     if (asked && asked !== 'global' && asked !== 'project') throw new Error('scope must be "global" or "project"')
-    if (asked === 'global' || !project) {
-      return {
-        scope: '',
-        scopeNote: asked === 'project' ? 'No project is known here (not inside a git repository, and no project given), so the fact was stored as global.' : null,
-      }
-    }
+    // Asked to keep a fact to its project with no project to keep it to: storing
+    // it as global would let it answer everywhere, so it is refused.
+    if (asked === 'project' && !project) throw new Error(NO_PROJECT_SCOPE)
+    if (asked === 'global' || !project) return { scope: '', scopeNote: null }
     if (asked === 'project') return { scope: project, scopeNote: null }
     // A fact about the user (asked about them by name too: "How does Ana want
     // the assistant to ...?", or tagged as a preference) holds everywhere.

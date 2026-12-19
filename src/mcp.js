@@ -21,7 +21,7 @@ const LATEST = '2025-11-25'
 const INSTRUCTIONS = `Synapse is the user's long-term memory, shared across their AI apps and sessions. The user can see and edit everything in it, so keep it accurate and useful.
 
 When to recall:
-- At the start of a task, and whenever the user refers to something they may have told you before (their preferences, projects, people, decisions, conventions), call recall with a self-contained question (resolve "it", "that project", etc.).
+- At the start of a task, and whenever the user refers to something they may have told you before (their preferences, projects, people, decisions, conventions), call recall with a self-contained question (resolve "it", "that project", etc.). One question per call: a fact answers one question, so when the user asks several things, recall each on its own; a combined question matches no single fact.
 - source "memory" means a stored fact clearly matched: use it. "uncertain" means no fact clearly answers: the closest matches come with their answers; use one only if it really answers the question, otherwise ask.  Anything else means memory does not know: do not guess from it.
 
 What to remember (call remember with a self-contained question and a complete answer):
@@ -68,11 +68,11 @@ const TOOLS = [
     name: 'recall',
     title: 'Recall a fact',
     description:
-      'Ask the user\'s memory a question. Returns a stored answer only when one fact clearly matches (source "memory"), with how long ago it was taught and any earlier answers; says "uncertain" when several facts are close; otherwise reports that memory does not know. Call it before answering anything the user may have told you before.',
+      'Ask the user\'s memory a question. Returns a stored answer only when one fact clearly matches (source "memory"), with how long ago it was taught and any earlier answers; says "uncertain" when several facts are close; otherwise reports that memory does not know. Call it before answering anything the user may have told you before. One question per call: ask about several things in separate calls.',
     inputSchema: {
       type: 'object',
       properties: {
-        query: { type: 'string', description: 'A self-contained question or statement to recall.' },
+        query: { type: 'string', description: 'One self-contained question or statement to recall: one thing, not several joined with "and".' },
         project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         topK: { type: 'number', description: 'Maximum related facts to return (default 5).' },
         minScore: {
@@ -111,7 +111,7 @@ const TOOLS = [
         scope: {
           type: 'string',
           enum: ['project', 'global'],
-          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes). global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
+          description: 'project: holds only in the current project (its conventions, setup, decisions, fixes); refused when no project is known, so pass project then. global: holds everywhere (the user\'s preferences, how they want you to work, people, general rules). Default: global for facts about the user (or tagged preferences), otherwise the current project.',
         },
         project: { type: 'string', description: 'Optional: the project to use, as the absolute path of its folder or its git remote URL; "global" for none. Defaults to the git repository Synapse was started in.' },
         replaces: {
@@ -248,7 +248,7 @@ const TOOLS = [
         id: { type: 'string', description: 'resolve: the hint id (t_...).' },
         status: { type: 'string', enum: ['open', 'adopted', 'dropped', 'done', 'all'], description: 'resolve: what became of it. list: which to show (default open).' },
         note: { type: 'string', description: 'resolve, optional: why.' },
-        scope: { type: 'string', enum: ['project', 'global'], description: 'Default project.' },
+        scope: { type: 'string', enum: ['project', 'global'], description: 'project: the hint holds only in the current project; add refuses it when no project is known, so pass project then. global: it holds everywhere. Default: the current project, or global when none is known.' },
         project: { type: 'string', description: 'Optional: the project folder or git remote; defaults to the repository Synapse was started in.' },
         limit: { type: 'number', description: 'list: how many (default 20).' },
       },

@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Agents recall one question at a time.** Asked two things at once ("what format are the videos exported in, and how long can they be?"), agents recalled the whole sentence, which scores about 0.4 against either fact (0.9 for each question alone), so memory missed and they fell back to `search`. Seen testing 0.4.1 from npm, the same in English and Spanish. The MCP instructions, the `recall` tool and its `query` field, the CLAUDE.md note and the prompt hook's reminder now ask for one question per call. Measured with fresh Claude Code sessions on four tasks that each ask several things (2 runs each): combined recalls went from 8 of 12 to 2 of 16, and the facts the replies took from memory from 8 of 18 to 12 of 18 (18 of 18 reached the reply, against 16). Two questions in one sentence about one subject are still sometimes recalled together. Rerun `npx synapse-brain@latest init` for the new note and reminder; the tool wording reaches every client with the update.
+- **A fact asked to stay in its project needs a project.** `remember` (and `hint add`) with `scope: "project"`, where Synapse knows no project (started outside a git repository, and no `project` given), stored the fact as global with a note, so it answered in every project: the opposite of what was asked. It is now refused, nothing is stored, and the error says to pass `project` or choose `global`. Without `scope`, a fact there is still global, as before. Found by adversarial tests run against this branch.
+
 ## 0.4.1
 
 **Fixes found by testing 0.4.0 from npm in Spanish sessions.** Keyword recall now reads Spanish, and the stop hook asks only for what the next session needs, only where the agent can give it. The first start recomputes the stored question keys once; nothing is lost. Rerun `npx synapse-brain@latest init`: the hooks run the copy of Synapse npx keeps, and that updates it.

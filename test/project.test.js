@@ -132,9 +132,16 @@ test('project: facts about the user are global; scope can be chosen; a project f
     assert.throws(() => brain.remember({ question: 'Q?', answer: 'A.', scope: 'team' }), /scope must be/)
     const outside = brainIn(null)
     try {
-      const stored = outside.remember({ question: 'Which linter do we use?', answer: 'Biome.', scope: 'project' })
-      assert.equal(stored.neuron.project, 'global')
-      assert.match(stored.note, /No project is known/)
+      // Asked for project scope with no project known: refused, nothing stored,
+      // so the fact can't answer in every project.
+      assert.throws(() => outside.remember({ question: 'Which linter do we use?', answer: 'Biome.', scope: 'project' }), /needs a project/)
+      assert.throws(() => outside.hint({ kind: 'tip', text: 'Run the linter before each commit.', scope: 'project' }), /needs a project/)
+      assert.equal(outside.store.countNeurons(), 0)
+      assert.equal(outside.hint({ action: 'list' }).hints.length, 0)
+      // Without scope, or with a project given, it still works.
+      assert.equal(outside.remember({ question: 'Which linter do we use?', answer: 'Biome.' }).neuron.project, 'global')
+      const given = outside.remember({ question: 'Which formatter do we use?', answer: 'Prettier.', scope: 'project', project: A })
+      assert.equal(given.neuron.project, 'acme/shop')
     } finally {
       outside.close()
     }
