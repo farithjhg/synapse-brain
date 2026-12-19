@@ -1,11 +1,11 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Brain } from '../src/brain.js'
-import { formatPromptContext, parseInput, promptHook, shellChangesFiles, stopHook, transcriptToolCalls } from '../src/hooks.js'
+import { changedSince, formatPromptContext, parseInput, promptHook, shellChangesFiles, stopHook, transcriptToolCalls, workspaceFingerprint, workspaceSnapshot } from '../src/hooks.js'
 import { tempDir, testConfig } from './helpers.js'
 
 const CLI = join(dirname(fileURLToPath(import.meta.url)), '..', 'src', 'cli.js')
@@ -143,6 +143,11 @@ test('shellChangesFiles: in-place edits, redirects, file commands and git writes
     'git stash pop',
     'npm install lodash',
     'apply_patch <<EOF',
+    `python3 -c 'from pathlib import Path; Path("a.txt").write_text("x")'`,
+    "python3 - <<'EOF'\nopen(p, 'w').write(s)\nEOF",
+    `python -c 'import os; os.remove("a")'`,
+    `node -e "require('fs').writeFileSync('a', 'x')"`,
+    `node -e "fs.rmSync('dist', { recursive: true })"`,
   ]) assert.ok(shellChangesFiles(command), command)
   for (const command of [
     'ls -la',
@@ -157,5 +162,95 @@ test('shellChangesFiles: in-place edits, redirects, file commands and git writes
     'git checkout main',
     'npm run build 2>&1',
     'find . -name "*.js"',
+    `python3 -c 'print(open("a.txt").read())'`,
+    `node -e "console.log(require('fs').readFileSync('a', 'utf8'))"`,
+    `node -e "if (confirm(1)) go()"`,
+    'python3 -m pytest',
   ]) assert.ok(!shellChangesFiles(command), command)
+})
+
+test('workspaceFingerprint: changes with any write to a tracked or new file, not with ignored ones', (t) => {
+  const repo = tempDir()
+  const gitIn = (...args) => execFileSync('git', args, { cwd: repo, stdio: 'ignore' })
+  try {
+    gitIn('init', '-q')
+  } catch {
+    t.skip('git is not installed')
+    return
+  }
+  gitIn('config', 'user.email', 't@example.com')
+  gitIn('config', 'user.name', 't')
+  writeFileSync(join(repo, '.gitignore'), 'dist/\n')
+  writeFileSync(join(repo, 'a.txt'), 'one')
+  gitIn('add', '.')
+  gitIn('commit', '-q', '-m', 'first')
+  const clean = workspaceFingerprint(repo)
+  assert.match(clean, /^[0-9a-f]{40}$/)
+  assert.equal(workspaceFingerprint(join(repo)), clean, 'stable while nothing changes')
+
+  mkdirSync(join(repo, 'dist'))
+  writeFileSync(join(repo, 'dist', 'bundle.js'), 'x')
+  assert.equal(workspaceFingerprint(repo), clean, 'an ignored build output is not work')
+
+  writeFileSync(join(repo, 'a.txt'), 'two')
+  const edited = workspaceFingerprint(repo)
+  assert.notEqual(edited, clean)
+  // A file that was already changed, changed again: its time moves.
+  writeFileSync(join(repo, 'a.txt'), 'three')
+  utimesSync(join(repo, 'a.txt'), new Date(), new Date(Date.now() + 5000))
+  assert.notEqual(workspaceFingerprint(repo), edited)
+
+  const before = workspaceFingerprint(repo)
+  const snapBefore = workspaceSnapshot(repo)
+  writeFileSync(join(repo, 'new.txt'), 'n')
+  assert.notEqual(workspaceFingerprint(repo), before, 'a new file')
+  assert.deepEqual(changedSince(snapBefore, workspaceSnapshot(repo)), ['new.txt'])
+  gitIn('add', '.')
+  gitIn('commit', '-q', '-m', 'second')
+  rmSync(join(repo, 'new.txt'))
+  assert.notEqual(workspaceFingerprint(repo), before)
+
+  gitIn('add', '.')
+  gitIn('mv', 'a.txt', 'renamed.txt')
+  // Staged: new.txt deleted, a.txt renamed. The rename's source path is not read as a file of its own.
+  assert.deepEqual(Object.keys(workspaceSnapshot(repo).files).sort(), ['new.txt', 'renamed.txt'])
+
+  assert.equal(workspaceFingerprint(tempDir()), null, 'outside git: no fingerprint')
+})
+
+test('stop hook: a change on disk during the turn counts, whoever made it; a hint in the turn settles it', async () => {
+  const dir = tempDir()
+  const stateDir = join(dir, 'hooks')
+  const openBrain = seeded(dir)
+  const prompt = line({ type: 'user', message: { role: 'user', content: 'Write the export script' } })
+  const result = line({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'x', content: 'ok' }] } })
+  // A Python one-liner the text heuristic could not tell from a read.
+  const script = toolUse('Bash', { command: 'python3 tools/gen.py --out scripts/' })
+  const A = { head: 'h1', files: {} }
+  const B = { head: 'h1', files: { 'notas/generado.txt': '??:3:1' } }
+  const C = { head: 'h2', files: {} }
+  let disk = A
+  const snapshot = () => disk
+  const turn = async (id) => promptHook({ prompt: 'Write the export script for the project', session_id: id, cwd: dir }, { openBrain, stateDir, snapshot })
+  const stop = (id, lines) => stopHook({ session_id: id, transcript_path: '/t', cwd: dir }, { stateDir, readTranscript: () => lines.join('\n'), snapshot })
+
+  await turn('d1')
+  assert.equal(stop('d1', [prompt, script, result]), null, 'nothing changed on disk')
+  disk = B
+  const held = stop('d1', [prompt, script, result])
+  assert.equal(held.decision, 'block', 'the tree changed during the turn')
+  assert.match(held.reason, /on disk this turn: notas\/generado\.txt/, 'it names what changed, so the agent believes it')
+
+  disk = A
+  await turn('d2')
+  disk = B
+  assert.equal(stop('d2', [prompt, script, result, toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' })]), null, 'a hint left in this turn')
+  // A hint from an earlier turn does not cover this turn's changes.
+  disk = A
+  await turn('d3')
+  disk = C
+  assert.match(stop('d3', [toolUse('mcp__synapse__hint', { kind: 'next', text: 'x' }), prompt, script, result]).reason, /a new commit/)
+  // No fingerprint (outside git): only the transcript counts.
+  await promptHook({ prompt: 'Write the export script for the project', session_id: 'd4', cwd: dir }, { openBrain, stateDir, snapshot: () => null })
+  assert.equal(stopHook({ session_id: 'd4', transcript_path: '/t', cwd: dir }, { stateDir, readTranscript: () => [prompt, script].join('\n'), snapshot: () => B }), null)
 })

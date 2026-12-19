@@ -52,7 +52,7 @@ Synapse runs while an agent app has it open, and the memory map at http://127.0.
 Claude Code also gets three hooks in `~/.claude/settings.json` (or `$CLAUDE_CONFIG_DIR`), so memory doesn't depend on the agent remembering to use it:
 
 - **Recall with each message** (`synapse hook prompt`). It searches memory with your message and puts what it finds in front of Claude: the fact that answers it, the next step the last session left (on a session's first message) and the hints that fit. It prints nothing when memory has nothing, and skips short follow-ups ("ok", "thanks"). It runs keyword recall only, in about 150 ms.
-- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no hint since, it holds the stop once and asks Claude to leave one: what was done and what comes next. Never twice in a row, and at most once every 30 minutes per session.
+- **A next step before stopping** (`synapse hook stop`). When a session changed files and left no hint since, it holds the stop once and asks Claude to leave one: what was done and what comes next. In a git repository it sees the changes on disk, made by any tool or script, and names them; elsewhere it reads them from the session's commands. Never twice in a row, and at most once every 30 minutes per session.
 - **The reminder** (a plain `echo`), kept apart in case Node can't start.
 
 Your other settings and hooks are kept, and `--no-hook` skips all three. `synapse doctor` checks that they are there and current, and that the recall hook starts. Codex gets the reminder in `~/.codex/hooks.json`; Codex asks you to trust a new hook once with `/hooks`.
