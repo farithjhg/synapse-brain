@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path'
 import { ROOT } from '../src/config.js'
 import { formatDoctor, notificationText, notify, readHealth, runDoctor, saveReport } from '../src/doctor.js'
 import { doctorScript, doctorTimerPlan, readAutostart, setupAutostart } from '../src/autostart.js'
-import { formatInit, hookReminder, runInit } from '../src/init.js'
+import { formatInit, hookCommand, hookReminder, memoryNote, runInit } from '../src/init.js'
 import { quoteWindowsArg, windowsCommandLine } from '../src/winshell.js'
 import { tempDir } from './helpers.js'
 
@@ -168,8 +168,20 @@ test('init --dashboard-at-login also sets up the health check', () => {
   assert.equal(win.results.find((result) => result.id === 'doctor-timer').status, 'skipped')
 })
 
-test('doctor: the hook tells the agent to say so when the tools are missing', () => {
-  assert.match(hookReminder('synapse', { tools: 'plain' }), /If the synapse tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor\.$/)
+test('doctor: when the Synapse tools did not load, the note and the reminder say so once, point to doctor, and keep facts for Synapse', () => {
+  for (const tools of ['claude-code', 'plain']) {
+    const reminder = hookReminder('synapse', { tools })
+    assert.match(reminder, /If no synapse tool is available \(count tools you can search for or load\), say once in this session, not in every reply, that the Synapse tools did not load and that npx synapse-brain doctor shows why/)
+    assert.match(reminder, /under For Synapse, each fact as a question and its answer \(no list when there is none\), not in another memory or instructions file unless the user asks for that\.$/)
+    // The reminder is a single-quoted echo: it must pass hookCommand's check.
+    assert.doesNotThrow(() => hookCommand('synapse', { tools }))
+    // Kiro, Copilot and Codex read only the note, so it carries the same fallback.
+    const note = memoryNote('synapse', { tools })
+    assert.match(note, /If no tool of the `synapse` MCP server is available \(count tools you can search for or load\), say once in this session/)
+    assert.match(note, /`npx synapse-brain doctor` shows why/)
+    assert.match(note, /Don't save what you would have remembered to another memory or instructions file instead, unless the user asks for that: list it in your reply under \*\*For Synapse\*\*/)
+    assert.match(note, /With nothing to keep, leave the list out\./)
+  }
 })
 
 test('doctor: notifications pass the text as an argument', () => {

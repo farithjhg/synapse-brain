@@ -37,7 +37,7 @@ Tests already do this. Never commit `config.json`, `data/` or anything with a re
 | `src/init.js` | `synapse init` for agent apps |
 | `src/secrets.js` | Secret detection on remember |
 | `test/` | `node:test` suites |
-| `scripts/` | ABCD and scale benchmarks |
+| `scripts/` | ABCD, Spanish recall and scale benchmarks; the agent eval (fresh Claude Code sessions) |
 
 ## Changes to recall
 
@@ -48,6 +48,17 @@ Recall is the product, so a change that moves scores needs numbers:
 3. If you touch speed-sensitive code, also run `node scripts/scale-bench.mjs 10000`.
 
 A change that answers more often but is wrong more often is usually a regression. Saying "not sure" is the feature.
+
+## Changes to what agents are told
+
+The note `init` writes, the hook reminder and the MCP instructions decide what agents do, and a sentence can help one behaviour and hurt another. Measure with fresh sessions, before and after:
+
+```bash
+node scripts/agent-fallback-eval.mjs --root <checkout of main>   # before
+node scripts/agent-fallback-eval.mjs                             # this branch
+```
+
+Each run is a `claude -p` session in its own home, set up as `init` sets it up: once with Synapse broken (the server can't start) and once with it working. It counts what the agent did and keeps every reply, so read them before trusting a count. It uses real model usage, about $0.20 to $0.30 a run. Put both summaries in the pull request.
 
 ## Style
 

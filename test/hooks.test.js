@@ -132,6 +132,15 @@ test('doctor: Claude Code hooks missing, old, broken or fine', async () => {
 
   setupClaudeHook({ file, server: { command: process.execPath, args: [CLI, 'mcp'] } })
   assert.equal((await checkClaudeHooks(file, { runHook: ok })).status, 'ok')
+  // 0.4.1's reminder: it has hints, but nothing on what to do when the tools don't load.
+  const before = readFileSync(file, 'utf8')
+  const older = JSON.parse(before)
+  older.hooks.UserPromptSubmit[0].hooks[0].command = older.hooks.UserPromptSubmit[0].hooks[0].command.replace(/ If no synapse tool is available.*'$/, " If the synapse tools are missing, tell the user that Synapse memory is not running and to run npx synapse-brain doctor.'")
+  writeFileSync(file, JSON.stringify(older))
+  const outdated = await checkClaudeHooks(file, { runHook: ok })
+  assert.equal(outdated.status, 'fail')
+  assert.match(outdated.detail, /from an older version: the reminder doesn't say what to do when the Synapse tools don't load/)
+  writeFileSync(file, before)
   // The run itself is faked, so this holds on Windows too, where doctor runs no sh.
   const broken = await checkClaudeHooks(file, { platform: 'linux', runHook: async () => ({ code: 127, error: 'sh: node: not found' }) })
   assert.match(broken.detail, /doesn't start: sh: node: not found/)

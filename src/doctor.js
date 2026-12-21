@@ -72,8 +72,10 @@ export function probeServer(entry, { timeout = 30000, env = process.env, cwd = h
     try {
       const options = { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
       // Windows apps find .cmd launchers (npx) through the shell; the line is quoted for it.
+      // The command is the app's own Synapse entry from its config file (the app runs it
+      // the same way), never anything from a tool call; windowsCommandLine quotes it.
       child = platform === 'win32'
-        ? spawn(windowsCommandLine(entry.command, entry.args ?? []), { ...options, shell: true })
+        ? spawn(windowsCommandLine(entry.command, entry.args ?? []), { ...options, shell: true }) // nosemgrep: command-injection-js-shell-true
         : spawn(entry.command, entry.args ?? [], options)
     } catch (error) {
       resolve({ ok: false, error: error.message, ms: 0 })
@@ -261,6 +263,9 @@ export async function checkClaudeHooks(file, { platform = process.platform, runH
   if (missing.length) return { ...base, status: 'fail', detail: `missing: ${missing.join(', ')}; memory depends on the agent remembering to use it`, fix: FIX }
   if (!reminder.command.includes(hookReminder().slice(0, 60)) || !reminder.command.includes('hint')) {
     return { ...base, status: 'fail', detail: 'from an older version: the reminder says nothing about hints', fix: FIX }
+  }
+  if (!reminder.command.includes('For Synapse')) {
+    return { ...base, status: 'fail', detail: "from an older version: the reminder doesn't say what to do when the Synapse tools don't load", fix: FIX }
   }
   // The package copy the hooks run with node directly can go with the npm cache.
   const copy = [prompt, stop].map((hook) => hookCliPath(hook.command)).find((path) => path && !exists(path))
