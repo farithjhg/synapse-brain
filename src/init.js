@@ -121,8 +121,9 @@ export function knownClients({ home = homedir(), platform = process.platform, en
 function defaultRun(bin, args) {
   const options = { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
   // On Windows `claude` is a .cmd found through the shell, and the paths passed
-  // to it (node, the checkout) can hold spaces: quote the line for cmd.exe.
-  if (process.platform === 'win32') return execFileSync(windowsCommandLine(bin, args), { ...options, shell: true })
+  // to it (node, the checkout) can hold spaces: quote the line for cmd.exe. Only `synapse init`
+  // runs this, with Claude Code's path and Synapse's own server command, never a tool's input.
+  if (process.platform === 'win32') return execFileSync(windowsCommandLine(bin, args), { ...options, shell: true }) // nosemgrep: command-injection-js-shell-true
   return execFileSync(bin, args, options)
 }
 

@@ -72,8 +72,10 @@ export function probeServer(entry, { timeout = 30000, env = process.env, cwd = h
     try {
       const options = { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true }
       // Windows apps find .cmd launchers (npx) through the shell; the line is quoted for it.
+      // The command is the app's own Synapse entry from its config file (the app runs it
+      // the same way), never anything from a tool call; windowsCommandLine quotes it.
       child = platform === 'win32'
-        ? spawn(windowsCommandLine(entry.command, entry.args ?? []), { ...options, shell: true })
+        ? spawn(windowsCommandLine(entry.command, entry.args ?? []), { ...options, shell: true }) // nosemgrep: command-injection-js-shell-true
         : spawn(entry.command, entry.args ?? [], options)
     } catch (error) {
       resolve({ ok: false, error: error.message, ms: 0 })

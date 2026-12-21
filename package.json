@@ -17,6 +17,7 @@
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
+    "SECURITY.md",
     "!web/assets/logo-wordmark.png"
   ],
   "scripts": {
