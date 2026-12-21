@@ -228,7 +228,7 @@ test('http: the memory map shows the last doctor report', async () => {
   const http = await startHttpServer({ brain, config })
   try {
     const stats = await (await fetch(`${http.url}/api/stats`)).json()
-    assert.deepEqual(stats.health.problems, [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }])
+    assert.deepEqual(stats.health.problems, [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init', app: true }])
   } finally {
     await new Promise((resolve) => http.server.close(resolve))
     brain.close()

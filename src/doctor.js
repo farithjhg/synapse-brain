@@ -281,9 +281,15 @@ export async function checkClaudeHooks(file, { platform = process.platform, runH
   return { ...base, status: 'ok', detail: 'reminder, recall with each message, next step before stopping' }
 }
 
-/** The apps that fail, for a notification: "Cursor and Codex". */
-function failingNames(report) {
-  const names = report.results.filter((result) => result.status === 'fail').map((result) => result.name)
+/**
+ * Checks that are not an app starting Synapse: Claude Code's hooks and the
+ * memory map at login. When one fails, the apps still have memory, so it is
+ * never reported as "Synapse doesn't start". Every other result is an app.
+ */
+const SETUP_CHECKS = new Set(['claude-hooks', 'dashboard-login'])
+
+/** "Cursor and Codex". */
+function listNames(names) {
   return names.length <= 1 ? names.join('') : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }
 
@@ -312,8 +318,13 @@ export function formatDoctor(report, { quiet = false } = {}) {
 
 /** The one line a notification shows, or null when all is well. */
 export function notificationText(report) {
-  const names = failingNames(report)
-  return names ? `Synapse doesn't start in ${names}. Run "npx synapse-brain doctor" to see why.` : null
+  const failing = report.results.filter((result) => result.status === 'fail')
+  if (!failing.length) return null
+  const apps = failing.filter((result) => !SETUP_CHECKS.has(result.id)).map((result) => result.name)
+  const others = failing.filter((result) => SETUP_CHECKS.has(result.id)).map((result) => result.name)
+  const problem = `found ${others.length === 1 ? 'a problem' : 'problems'} with ${listNames(others)}`
+  const found = !others.length ? `Synapse doesn't start in ${listNames(apps)}` : !apps.length ? `Synapse ${problem}` : `Synapse doesn't start in ${listNames(apps)}, and ${problem}`
+  return `${found}. Run "npx synapse-brain doctor" to see why.`
 }
 
 /** Show a system notification: macOS and Linux desktops. Best effort. */
@@ -350,7 +361,8 @@ export function readHealth(file, now = Date.now()) {
     const report = JSON.parse(readFileSync(file, 'utf8'))
     const problems = (report.results ?? [])
       .filter((result) => result.status === 'fail')
-      .map(({ name, detail, fix }) => ({ name: String(name), detail: String(detail), ...(fix ? { fix: String(fix) } : {}) }))
+      // app: an app couldn't start Synapse, so it works without memory.
+      .map(({ id, name, detail, fix }) => ({ name: String(name), detail: String(detail), ...(fix ? { fix: String(fix) } : {}), app: !SETUP_CHECKS.has(id) }))
     return problems.length ? { checkedAt: report.checkedAt, problems } : null
   } catch {
     return null

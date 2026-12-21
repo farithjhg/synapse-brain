@@ -124,13 +124,27 @@ test('doctor: the report is kept owner-only and shown on the memory map until a 
   const failing = { checkedAt: '2026-12-15T10:00:00.000Z', results: [{ id: 'cursor', name: 'Cursor', status: 'fail', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }, { id: 'codex', name: 'Codex', status: 'ok', detail: 'starts' }] }
   saveReport(failing, file)
   if (process.platform !== 'win32') assert.equal(statSync(file).mode & 0o777, 0o600)
-  assert.deepEqual(readHealth(file), { checkedAt: failing.checkedAt, problems: [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }] })
+  assert.deepEqual(readHealth(file), { checkedAt: failing.checkedAt, problems: [{ name: 'Cursor', detail: 'npx is missing', fix: 'npx synapse-brain@latest init', app: true }] })
   const old = (Date.now() - 8 * 24 * 60 * 60 * 1000) / 1000
   utimesSync(file, old, old)
   assert.equal(readHealth(file), null)
   saveReport({ checkedAt: failing.checkedAt, results: [failing.results[1]] }, file)
   assert.equal(readHealth(file), null, 'all well: no banner')
   assert.equal(readHealth(join(tempDir(), 'missing.json')), null)
+})
+
+test('doctor: a problem with the hooks or the login item is not reported as Synapse not starting', () => {
+  const file = join(tempDir(), 'doctor.json')
+  const cursor = { id: 'cursor', name: 'Cursor', status: 'fail', detail: 'npx is missing', fix: 'npx synapse-brain@latest init' }
+  const hooks = { id: 'claude-hooks', name: 'Claude Code hooks', status: 'fail', detail: 'from an older version', fix: 'npx synapse-brain@latest init' }
+  const login = { id: 'dashboard-login', name: 'Memory map at login', status: 'fail', detail: 'not answering', fix: 'npx synapse-brain@latest init --dashboard-at-login' }
+  const claude = { id: 'claude-code', name: 'Claude Code', status: 'ok', detail: 'starts' }
+  const report = (...results) => ({ checkedAt: '2026-12-21T10:00:00.000Z', results })
+  assert.equal(notificationText(report(claude, hooks)), 'Synapse found a problem with Claude Code hooks. Run "npx synapse-brain doctor" to see why.')
+  assert.equal(notificationText(report(hooks, login)), 'Synapse found problems with Claude Code hooks and Memory map at login. Run "npx synapse-brain doctor" to see why.')
+  assert.equal(notificationText(report(cursor, claude, hooks)), 'Synapse doesn\'t start in Cursor, and found a problem with Claude Code hooks. Run "npx synapse-brain doctor" to see why.')
+  saveReport(report(cursor, claude, hooks), file)
+  assert.deepEqual(readHealth(file).problems.map(({ name, app }) => [name, app]), [['Cursor', true], ['Claude Code hooks', false]], 'the memory map tells the two apart')
 })
 
 test('doctor: the timer checks for Node without Node, then runs doctor', () => {

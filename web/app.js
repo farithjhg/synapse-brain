@@ -764,22 +764,31 @@ function renderAttention(stats) {
  * Recall by keywords answers about a tenth as often as recall by meaning: say
  * so on the main page, not only on the Config page, with how to fix it.
  */
-/** The last `synapse doctor` check, when an app couldn't start Synapse. */
+/**
+ * The last `synapse doctor` check, when it found a problem: an app that
+ * couldn't start Synapse (it works without memory), or one with Claude
+ * Code's hooks or the memory map at login (`app: false`; the apps still have memory).
+ */
 function renderHealthBanner(stats) {
   const banner = $('#health-banner')
   const health = !ONLINE && stats.health
   banner.hidden = !health?.problems?.length
   if (banner.hidden) return
-  const names = health.problems.map((problem) => problem.name)
-  const list = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+  const list = (names) => (names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`)
+  const apps = health.problems.filter((problem) => problem.app !== false).map((problem) => problem.name)
+  const others = health.problems.filter((problem) => problem.app === false).map((problem) => problem.name)
+  const issue = `found ${others.length === 1 ? 'a problem' : 'problems'} with ${list(others)}`
   const when = health.checkedAt ? new Date(health.checkedAt).toLocaleString() : 'the last check'
   const fix = health.problems.find((problem) => problem.fix)?.fix ?? 'npx synapse-brain doctor'
+  const found = !apps.length
+    ? `The check at ${when} ${issue}.`
+    : `Synapse didn't start in ${list(apps)} at ${when}, so ${apps.length === 1 ? 'that app works' : 'those apps work'} without memory${others.length ? `, and the check ${issue}` : ''}.`
   banner.replaceChildren(
-    `Synapse didn't start in ${list} at ${when}, so ${names.length === 1 ? 'that app works' : 'those apps work'} without memory. Run `,
+    `${found} Run `,
     Object.assign(document.createElement('code'), { textContent: fix }),
-    ', then restart them. ',
+    !apps.length ? '. ' : apps.length === 1 ? ', then restart it. ' : ', then restart them. ',
     Object.assign(document.createElement('code'), { textContent: 'npx synapse-brain doctor' }),
-    ' shows why and clears this once it starts.',
+    ' shows why and clears this once it is fixed.',
   )
   banner.title = health.problems.map((problem) => `${problem.name}: ${problem.detail}`).join('\n')
 }
