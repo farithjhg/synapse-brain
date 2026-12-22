@@ -82,6 +82,18 @@ CREATE TABLE IF NOT EXISTS hints (
 
 CREATE INDEX IF NOT EXISTS idx_hints_scope ON hints(scope, status);
 
+-- Each time a recall carried a hint: when, to which client, in which session
+-- (a hash or a random id, never the app's own session id). hints.shown is the
+-- total, and also counts what was shown before this table existed.
+CREATE TABLE IF NOT EXISTS hint_shows (
+  hint_id  TEXT NOT NULL REFERENCES hints(id) ON DELETE CASCADE,
+  session  TEXT NOT NULL DEFAULT '',
+  client   TEXT NOT NULL DEFAULT '',
+  shown_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_hint_shows_hint ON hint_shows(hint_id);
+
 -- Context graph: entities named in facts, and which facts mention them.
 CREATE TABLE IF NOT EXISTS entities (
   id         TEXT PRIMARY KEY,
@@ -386,6 +398,11 @@ export class Store {
       hintsIn: this.db.prepare('SELECT * FROM hints WHERE scope IN (?, ?) ORDER BY created_at DESC LIMIT ?'),
       setHintStatus: this.db.prepare('UPDATE hints SET status = ?, note = ?, updated_at = ? WHERE id = ?'),
       hintShown: this.db.prepare('UPDATE hints SET shown = shown + 1 WHERE id = ?'),
+      addHintShow: this.db.prepare('INSERT INTO hint_shows (hint_id, session, client, shown_at) VALUES (?, ?, ?, ?)'),
+      hintUse: this.db.prepare(`
+        SELECT h.kind, h.status, h.shown,
+          (SELECT COUNT(DISTINCT s.session) FROM hint_shows s WHERE s.hint_id = h.id AND s.session <> '') AS sessions
+        FROM hints h`),
       countHints: this.db.prepare("SELECT kind, status, COUNT(*) AS n FROM hints WHERE scope IN (?, ?) GROUP BY kind, status"),
       episodesByClient: this.db.prepare(
         'SELECT client, source, COUNT(*) AS n FROM episodes GROUP BY client, source',
@@ -449,6 +466,13 @@ export class Store {
     // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
     const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
     if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
+    // A next step that a later one replaced was closed as 'done', like a
+    // finished one. Checked at every start: an older Synapse on the same file
+    // still writes it that way. Read first, so a start takes no write lock.
+    const replaced = "kind = 'next' AND status = 'done' AND note = 'a later next step replaced it'"
+    if (this.db.prepare(`SELECT 1 FROM hints WHERE ${replaced} LIMIT 1`).get()) {
+      this.db.exec(`UPDATE hints SET status = 'replaced' WHERE ${replaced}`)
+    }
     this._rekeyPhrases()
   }
 
@@ -688,8 +712,19 @@ export class Store {
     return this.statements.setHintStatus.run(status, note ?? '', now, id).changes
   }
 
-  hintShown(id) {
-    this.statements.hintShown.run(id)
+  /** A recall carried these hints: count it, and keep when, where and to whom. */
+  hintsShown(ids, { session = '', client = '', now = Date.now() } = {}) {
+    this.transaction(() => {
+      for (const id of ids) {
+        this.statements.hintShown.run(id)
+        this.statements.addHintShow.run(id, session, client, now)
+      }
+    })
+  }
+
+  /** Every hint of the whole memory, without its text: kind, status, times shown and in how many known sessions. */
+  hintUse() {
+    return this.statements.hintUse.all().map((row) => ({ ...row }))
   }
 
   /** { idea: { open: 2, adopted: 1 }, ... } for a project and the global hints. */

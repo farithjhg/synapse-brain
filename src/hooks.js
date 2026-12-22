@@ -75,6 +75,9 @@ function sessionState(dir, sessionId, kind) {
   return join(dir, `${kind}-${safe}`)
 }
 
+/** A session's id as memory keeps it: enough to tell sessions apart, not the id itself. */
+const sessionHash = (sessionId) => (sessionId ? createHash('sha256').update(String(sessionId)).digest('hex').slice(0, 16) : '')
+
 /** What the prompt hook prints for a recall result; '' when memory has nothing for this message. */
 export function formatPromptContext(result, { tool = (verb) => `mcp__synapse__${verb}` } = {}) {
   const lines = []
@@ -160,7 +163,7 @@ export async function promptHook(input, { openBrain, stateDir, client = 'claude-
   if (words(prompt) < SHORT_PROMPT_WORDS && !first) return ''
   const brain = openBrain(input.cwd || process.cwd())
   try {
-    const result = await brain.recall(prompt.slice(0, 2000) || 'What was I working on?', { client, learn: false, trail: first })
+    const result = await brain.recall(prompt.slice(0, 2000) || 'What was I working on?', { client, learn: false, trail: first, session: sessionHash(input.session_id) })
     return formatPromptContext(result)
   } finally {
     brain.close()

@@ -71,6 +71,8 @@ Usage:
   synapse remember <q> <a>      Teach a fact from the shell
   synapse search <query>        Search stored facts
   synapse stats                 Print memory health
+  synapse hints                 Print what became of the hints agents were shown
+      --json                    print it as JSON
   synapse dream                 Consolidate (decay, prune, link)
   synapse seed                  Store a few facts about Synapse itself
 
@@ -248,6 +250,14 @@ async function main() {
     }
     case 'stats': {
       print(brain.stats())
+      brain.close()
+      return
+    }
+    case 'hints': {
+      const { formatHintReport } = await import('./hints.js')
+      const report = brain.hintReport()
+      if (flags.json) print(report)
+      else process.stdout.write(formatHintReport(report))
       brain.close()
       return
     }

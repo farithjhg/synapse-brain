@@ -47,6 +47,9 @@ test('prompt hook: the first message gets the next step; later ones only what fi
   // Hook recalls are logged apart from the agent's.
   const brain = openBrain()
   assert.ok(brain.stats().activity.byClient['claude-code hook'].recalls >= 3)
+  const shows = brain.store.db.prepare('SELECT DISTINCT session, client FROM hint_shows').all()
+  assert.equal(shows.length, 2, 'one session id per Claude Code session')
+  assert.ok(shows.every((show) => /^[0-9a-f]{16}$/.test(show.session) && show.client === 'claude-code hook'), 'hashed, not the id itself')
   brain.close()
 })
 
