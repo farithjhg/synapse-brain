@@ -186,7 +186,8 @@ test('doctor: when the Synapse tools did not load, the note and the reminder say
   for (const tools of ['claude-code', 'plain']) {
     const reminder = hookReminder('synapse', { tools })
     assert.match(reminder, /If no synapse tool is available \(count tools you can search for or load\), say once in this session, not in every reply, that the Synapse tools did not load and that npx synapse-brain doctor shows why/)
-    assert.match(reminder, /under For Synapse, each fact as a question and its answer \(no list when there is none\), not in another memory or instructions file unless the user asks for that\.$/)
+    assert.match(reminder, /under For Synapse, one durable fact per line as a question and its answer \(no one-off task details; no list when there is none\), not in another memory or instructions file unless the user asks for that\.$/)
+    assert.match(reminder, /When you learn a durable fact, call (mcp__synapse__remember|its remember tool), one fact per call\./)
     // The reminder is a single-quoted echo: it must pass hookCommand's check.
     assert.doesNotThrow(() => hookCommand('synapse', { tools }))
     // Kiro, Copilot and Codex read only the note, so it carries the same fallback.
@@ -195,6 +196,8 @@ test('doctor: when the Synapse tools did not load, the note and the reminder say
     assert.match(note, /`npx synapse-brain doctor` shows why/)
     assert.match(note, /Don't save what you would have remembered to another memory or instructions file instead, unless the user asks for that: list it in your reply under \*\*For Synapse\*\*/)
     assert.match(note, /With nothing to keep, leave the list out\./)
+    assert.match(note, /one durable fact per line as a question and its answer \(no one-off task details\)/)
+    assert.match(note, /it, one fact per call, with a status that will change kept apart from what lasts\./)
   }
 })
 

@@ -140,6 +140,13 @@ test('doctor: Claude Code hooks missing, old, broken or fine', async () => {
   const outdated = await checkClaudeHooks(file, { runHook: ok })
   assert.equal(outdated.status, 'fail')
   assert.match(outdated.detail, /from an older version: the reminder doesn't say what to do when the Synapse tools don't load/)
+  // 0.4.2's reminder: the fallback, but nothing on one fact per remember.
+  const v042 = JSON.parse(before)
+  v042.hooks.UserPromptSubmit[0].hooks[0].command = v042.hooks.UserPromptSubmit[0].hooks[0].command.replace(', one fact per call.', '.')
+  writeFileSync(file, JSON.stringify(v042))
+  const before043 = await checkClaudeHooks(file, { runHook: ok })
+  assert.equal(before043.status, 'fail')
+  assert.match(before043.detail, /from an older version: the reminder doesn't ask for one fact per remember/)
   writeFileSync(file, before)
   // The run itself is faked, so this holds on Windows too, where doctor runs no sh.
   const broken = await checkClaudeHooks(file, { platform: 'linux', runHook: async () => ({ code: 127, error: 'sh: node: not found' }) })

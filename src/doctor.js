@@ -267,6 +267,9 @@ export async function checkClaudeHooks(file, { platform = process.platform, runH
   if (!reminder.command.includes('For Synapse')) {
     return { ...base, status: 'fail', detail: "from an older version: the reminder doesn't say what to do when the Synapse tools don't load", fix: FIX }
   }
+  if (!reminder.command.includes('one fact per call')) {
+    return { ...base, status: 'fail', detail: 'from an older version: the reminder doesn\'t ask for one fact per remember', fix: FIX }
+  }
   // The package copy the hooks run with node directly can go with the npm cache.
   const copy = [prompt, stop].map((hook) => hookCliPath(hook.command)).find((path) => path && !exists(path))
   if (copy) {
