@@ -26,6 +26,7 @@ When to recall:
 
 What to remember (call remember with a self-contained question and a complete answer):
 - Durable facts: the user's preferences and how they like to work, project conventions and setup, decisions and their reasons, people and roles, recurring problems and their fixes.
+- One fact per remember. When you learn several things at once, store each with its own question, and keep a status that will change (what is in progress or not done yet) apart from what lasts (setup, decisions, conventions). A fact that bundles them answers only questions about its main subject, and replacing the status later would retire the rest with it.
 - When the user corrects something, remember the corrected answer with the same question; it replaces the old one, which stays as history.
 - When a new fact supersedes an older one with a different question (a new deploy process, a changed owner), pass replaces with the old fact's id: the old one leaves recall and stays readable as history, and the new one also answers the old question. If remember says the new fact may replace another (mayReplace), and it does, remember it again with replaces set to that id; if both hold, leave them.
 - Do not store: secrets (passwords, keys, tokens, card numbers; they are refused), one-off task details, chit-chat, or things you merely guessed.
@@ -89,7 +90,7 @@ const TOOLS = [
     name: 'remember',
     title: 'Teach a fact',
     description:
-      'Store a durable fact as a self-contained question and its complete answer, e.g. question "Which package manager does the user prefer?", answer "pnpm, never npm or yarn." The same question again updates the fact instead of duplicating it, keeping the old answer as history. To supersede a different fact, pass replaces. Secrets (passwords, keys, tokens, card numbers) are refused.',
+      'Store one durable fact as a self-contained question and its complete answer, e.g. question "Which package manager does the user prefer?", answer "pnpm, never npm or yarn." Several facts go in separate calls: bundled in one answer, they are found only by questions about its main subject. The same question again updates the fact instead of duplicating it, keeping the old answer as history. To supersede a different fact, pass replaces. Secrets (passwords, keys, tokens, card numbers) are refused.',
     inputSchema: {
       type: 'object',
       properties: {

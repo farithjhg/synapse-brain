@@ -58,6 +58,8 @@ node scripts/agent-fallback-eval.mjs --root <checkout of main>   # before
 node scripts/agent-fallback-eval.mjs                             # this branch
 ```
 
+`--case all` adds the several-facts cases (the user gives several facts in one message) to the default broken and working ones. Run it for a change to how agents store facts.
+
 Each run is a `claude -p` session in its own home, set up as `init` sets it up: once with Synapse broken (the server can't start) and once with it working. It counts what the agent did and keeps every reply, so read them before trusting a count. It uses real model usage, about $0.20 to $0.30 a run. Put both summaries in the pull request.
 
 ## Style

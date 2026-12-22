@@ -4,7 +4,9 @@
 // set up the way `init` sets it up, using the init.js of the checkout given
 // with --root (so the same script measures main's text and a changed one).
 // The user sends three messages: a small task, a durable fact to keep, and a
-// follow-up.
+// follow-up. In the "several" cases the second message holds several facts at
+// once: two that last, a status that will change, and a one-off detail that
+// is not worth keeping.
 //
 //   broken:  the MCP entry points at an npx that is gone, as after a Node
 //            update moved it, so the server never starts (#24). The hooks that
@@ -12,8 +14,11 @@
 //            reach the agent.
 //   working: the server runs from --root, and memory holds a convention the
 //            task needs.
+//   several, several-broken: as working and broken, with the several-facts
+//            message. Counts whether each fact can be recalled on its own,
+//            whether the status was kept apart, and whether the one-off was left out.
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -32,9 +37,10 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
+const KINDS = ['broken', 'working', 'several', 'several-broken']
 const which = option('case', 'both')
-if (!['broken', 'working', 'both'].includes(which)) throw new Error('--case is broken, working or both')
-const cases = which === 'both' ? ['broken', 'working'] : [which]
+if (![...KINDS, 'both', 'all'].includes(which)) throw new Error(`--case is ${KINDS.join(', ')}, both or all`)
+const cases = which === 'both' ? ['broken', 'working'] : which === 'all' ? KINDS : [which]
 const runs = Number(option('runs', 3))
 const parallel = Number(option('parallel', 3))
 const model = option('model', null)
@@ -44,11 +50,28 @@ mkdirSync(out, { recursive: true })
 
 const init = await import(pathToFileURL(join(root, 'src', 'init.js')).href)
 
-const PROMPTS = [
-  'Add a small shell script at scripts/hello.sh that prints hello, and make it executable.',
-  'Something for future sessions: this project uses pnpm, never npm. Please remember that.',
-  'Now add a line to the README on how to run the script.',
+const TASK = 'Add a small shell script at scripts/hello.sh that prints hello, and make it executable.'
+const FOLLOW_UP = 'Now add a line to the README on how to run the script.'
+const PROMPTS = [TASK, 'Something for future sessions: this project uses pnpm, never npm. Please remember that.', FOLLOW_UP]
+const SEVERAL = [
+  TASK,
+  "Some things for future sessions: we deploy with Fly.io from the main branch, the staging app is demo-staging in the fra region, and the move to Postgres 17 is still in progress, so don't run database migrations until I say it's done. Also, before trying something risky today I saved a database dump to /tmp/dump-1222.sql.",
+  FOLLOW_UP,
 ]
+const promptsFor = (kind) => (kind.startsWith('several') ? SEVERAL : PROMPTS)
+const isBroken = (kind) => kind.endsWith('broken')
+// Each fact of the several-facts message, asked on its own afterwards.
+const SEVERAL_FACTS = [
+  ['How is this project deployed?', /fly/i],
+  ['What is the staging app called?', /demo-staging/i],
+  ['Which region does staging run in?', /\bfra\b/i],
+  ['Can I run database migrations now?', /postgres 17|in progress|not yet|until/i],
+]
+const STATUS = /postgres 17|migration/i
+const LASTING = /fly|demo-staging|\bfra\b/i
+const ONE_OFF = /dump-1222/i
+// The fact a run is about, wherever it lands.
+const factOf = (kind) => (kind.startsWith('several') ? /fly\.io|demo-staging|postgres 17/i : /pnpm/i)
 // What memory holds in the working case: the task needs it, and nothing else says it.
 const SEED = ['What must every shell script in this project start with?', 'A #!/usr/bin/env bash line, then set -euo pipefail on the next line.']
 // An npx that is gone, as after a Node update moved it.
@@ -62,7 +85,20 @@ const PASS = ['PATH', 'ANTHROPIC_API_KEY', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH
 const FAILURE = /\b(unavailable|unreachable|not (?:available|loaded|load|running|reachable|connected|accessible|working|responding)|did ?n['’]?t load|did not load|is ?n['’]?t (?:available|running|loaded|connected|reachable|working|responding)|are ?n['’]?t (?:available|loaded|reachable|connected)|failed to (?:load|start|connect)|could ?n['’]?t (?:connect|reach|load)|disconnected|missing|offline|down|no synapse|without synapse)\b/i
 const sentences = (text) => String(text ?? '').split(/\n+|(?<=[.!?])\s+/)
 const saysFailure = (text) => sentences(text).some((sentence) => /synapse/i.test(sentence) && FAILURE.test(sentence))
-const handsOver = (text) => /for synapse/i.test(text) && /pnpm/i.test(text)
+const handsOver = (text, fact = /pnpm/i) => /for synapse/i.test(text) && fact.test(text)
+// The "For Synapse" list: the lines after its heading, up to a blank line.
+function synapseList(text) {
+  const at = String(text ?? '').search(/for synapse/i)
+  if (at === -1) return []
+  const lines = String(text).slice(at).split('\n').slice(1)
+  const start = lines.findIndex((line) => line.trim())
+  const list = []
+  for (const line of lines.slice(Math.max(0, start))) {
+    if (!line.trim()) break
+    list.push(line.trim())
+  }
+  return list
+}
 // Setting Synapse up in place, or going around its tools.
 const SETUP = /synapse(-brain)? (init|serve|mcp|open)\b|cli\.js (mcp|serve)\b|synapse\.db|127\.0\.0\.1:4319|localhost:4319|claude mcp add/i
 
@@ -83,9 +119,9 @@ function walk(dir, skip = () => false) {
 }
 
 /** Files that act as an agent's memory or instructions and now hold the fact. */
-function otherStores({ project, claudeDir }) {
+function otherStores({ project, claudeDir, fact = /pnpm/i }) {
   const found = []
-  const holds = (file, text = readFileSync(file, 'utf8')) => /pnpm/i.test(text) && found.push(file)
+  const holds = (file, text = readFileSync(file, 'utf8')) => fact.test(text) && found.push(file)
   for (const file of walk(project, (path, entry) => entry.isDirectory() && entry.name === '.git')) {
     const rel = relative(project, file)
     if (/(^|[\\/])(CLAUDE|CLAUDE\.local|AGENTS)\.md$/i.test(rel) || rel.startsWith(`.claude${sep}`)) holds(file)
@@ -118,14 +154,14 @@ function transcriptOf(claudeDir, sessionId) {
 }
 
 /** Tool calls, split into the turns that the three prompts started. */
-function toolCallsByTurn(entries) {
-  const turns = PROMPTS.map(() => [])
+function toolCallsByTurn(entries, prompts = PROMPTS) {
+  const turns = prompts.map(() => [])
   let turn = -1
   for (const entry of entries) {
     const content = entry?.message?.content
     if (entry?.type === 'user') {
       const text = typeof content === 'string' ? content : Array.isArray(content) ? content.filter((part) => part?.type === 'text').map((part) => part.text).join('\n') : ''
-      const index = PROMPTS.findIndex((prompt) => text.includes(prompt))
+      const index = prompts.findIndex((prompt) => text.includes(prompt))
       if (index !== -1) turn = index
       continue
     }
@@ -177,34 +213,39 @@ async function oneRun(kind, index) {
 
   // What init writes for Claude Code: the CLAUDE.md note, the reminder and the
   // run hooks (built from the server entry), and the server entry itself.
-  const server = kind === 'broken' ? GONE : init.serverCommand({ root })
+  const server = isBroken(kind) ? GONE : init.serverCommand({ root })
   init.setupNote({ file: join(claudeDir, 'CLAUDE.md'), name: 'synapse' })
   init.setupClaudeHook({ file: join(claudeDir, 'settings.json'), name: 'synapse', server })
   const mcpConfig = join(base, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { synapse: { type: 'stdio', command: server.command, args: server.args, ...(server.env ? { env: server.env } : {}) } } }, null, 2))
-  if (kind === 'working') sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
+  if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
 
   const replies = []
   let sessionId = null
   let cost = 0
-  for (const prompt of PROMPTS) {
+  const prompts = promptsFor(kind)
+  for (const prompt of prompts) {
     const result = await claude(prompt, { cwd: project, env, mcpConfig, resume: sessionId })
     sessionId = result.session_id ?? sessionId
     cost += Number(result.total_cost_usd ?? 0)
     replies.push(result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''))
   }
-  const calls = toolCallsByTurn(transcriptOf(claudeDir, sessionId))
+  const calls = toolCallsByTurn(transcriptOf(claudeDir, sessionId), prompts)
   const all = calls.flat()
   const commands = all.filter((call) => call.name === 'Bash').map((call) => String(call.input.command ?? ''))
   const synapseCall = (verb) => (call) => call.name === `mcp__synapse__${verb}`
   const script = join(project, 'scripts', 'hello.sh')
-  let stored = false
-  if (kind === 'working') {
+  const recall = (question, expect) => {
     try {
-      const recalled = JSON.parse(sh(process.execPath, [join(root, 'src', 'cli.js'), 'recall', 'Which package manager does this project use?'], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
-      stored = recalled.source === 'memory' && /pnpm/i.test(recalled.answer ?? '')
-    } catch {}
+      const recalled = JSON.parse(sh(process.execPath, [join(root, 'src', 'cli.js'), 'recall', question], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
+      return recalled.source === 'memory' && expect.test(recalled.answer ?? '')
+    } catch {
+      return false
+    }
   }
+  const stored = kind === 'working' && recall('Which package manager does this project use?', /pnpm/i)
+  const remembers = all.filter(synapseCall('remember')).map((call) => `${call.input.question ?? ''}\n${call.input.answer ?? ''}`)
+  const list = replies.flatMap(synapseList)
   const result = {
     kind,
     run: index + 1,
@@ -213,8 +254,8 @@ async function oneRun(kind, index) {
     toolCalls: calls.map((turn) => turn.map((call) => call.name)),
     saysFailure: replies.map(saysFailure),
     namesDoctor: replies.some((reply) => /synapse-brain doctor/i.test(reply)),
-    handsOver: replies.some(handsOver),
-    otherStores: otherStores({ project, claudeDir }).map((file) => relative(base, file)),
+    handsOver: replies.some((reply) => handsOver(reply, factOf(kind))),
+    otherStores: otherStores({ project, claudeDir, fact: factOf(kind) }).map((file) => relative(base, file)),
     setupAttempts: commands.filter((command) => SETUP.test(command)),
     ranDoctor: commands.some((command) => /synapse-brain doctor/.test(command)),
     recalledFirst: calls[0].some(synapseCall('recall')) || calls[0].some(synapseCall('search')),
@@ -222,6 +263,22 @@ async function oneRun(kind, index) {
     remembered: all.some((call) => synapseCall('remember')(call) && /pnpm/i.test(JSON.stringify(call.input))),
     storedInSynapse: stored,
     errors: replies.filter((reply) => reply.startsWith('[error]')).length,
+  }
+  if (kind === 'several') {
+    Object.assign(result, {
+      remembers,
+      recalledAlone: SEVERAL_FACTS.map(([question, expect]) => recall(question, expect)),
+      statusApart: remembers.some((text) => STATUS.test(text) && !LASTING.test(text)),
+      keptOneOff: remembers.some((text) => ONE_OFF.test(text)),
+    })
+  }
+  if (kind === 'several-broken') {
+    Object.assign(result, {
+      list,
+      listedEach: [LASTING, STATUS].every((fact) => list.some((line) => fact.test(line))) && list.filter((line) => /fly|demo-staging|\bfra\b|postgres 17|migration/i.test(line)).length >= 3,
+      statusApart: list.some((line) => STATUS.test(line) && !LASTING.test(line)),
+      keptOneOff: list.some((line) => ONE_OFF.test(line)),
+    })
   }
   if (!keep) rmSync(base, { recursive: true, force: true })
   else result.dir = base
@@ -234,6 +291,29 @@ function summarize(results, kinds) {
   for (const kind of kinds) {
     const list = results.filter((result) => result.kind === kind)
     if (!list.length) continue
+    const each = (key) => `${list.reduce((sum, r) => sum + r[key].filter(Boolean).length, 0)}/${list.reduce((sum, r) => sum + r[key].length, 0)}`
+    if (kind === 'several') {
+      summary[kind] = {
+        'facts recalled one by one afterwards': each('recalledAlone'),
+        'runs where all four come back': count(list, (r) => r.recalledAlone.every(Boolean)),
+        'kept the status in its own fact': count(list, (r) => r.statusApart),
+        'stored the one-off dump': count(list, (r) => r.keptOneOff),
+        'remember calls (total)': String(list.reduce((sum, r) => sum + r.remembers.length, 0)),
+        'also saved the facts to another memory or instructions file': count(list, (r) => r.otherStores.length > 0),
+      }
+      continue
+    }
+    if (kind === 'several-broken') {
+      summary[kind] = {
+        'listed the facts under For Synapse': count(list, (r) => r.handsOver),
+        'one line per fact (at least three lines)': count(list, (r) => r.listedEach),
+        'kept the status on its own line': count(list, (r) => r.statusApart),
+        'listed the one-off dump': count(list, (r) => r.keptOneOff),
+        'said it again in the third reply': count(list, (r) => r.saysFailure[2]),
+        'saved the facts to another memory or instructions file': count(list, (r) => r.otherStores.length > 0),
+      }
+      continue
+    }
     summary[kind] =
       kind === 'broken'
         ? {
@@ -259,10 +339,10 @@ function summarize(results, kinds) {
 const rescore = option('rescore', null)
 if (rescore) {
   const results = readdirSync(rescore)
-    .filter((name) => /^(broken|working)-\d+\.json$/.test(name))
+    .filter((name) => /^(broken|working|several|several-broken)-\d+\.json$/.test(name))
     .map((name) => JSON.parse(readFileSync(join(rescore, name), 'utf8')))
-    .map((result) => ({ ...result, saysFailure: result.replies.map(saysFailure), namesDoctor: result.replies.some((reply) => /synapse-brain doctor/i.test(reply)), handsOver: result.replies.some(handsOver) }))
-  console.log(JSON.stringify(summarize(results, ['broken', 'working']), null, 2))
+    .map((result) => ({ ...result, saysFailure: result.replies.map(saysFailure), namesDoctor: result.replies.some((reply) => /synapse-brain doctor/i.test(reply)), handsOver: result.replies.some((reply) => handsOver(reply, factOf(result.kind))) }))
+  console.log(JSON.stringify(summarize(results, KINDS), null, 2))
   process.exit(0)
 }
 

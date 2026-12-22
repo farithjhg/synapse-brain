@@ -79,11 +79,14 @@ test('MCP handshake, tool list and tool calls over stdio', async () => {
   assert.equal(init.result.protocolVersion, '2025-11-25')
   assert.equal(init.result.serverInfo.name, 'synapse-brain')
   assert.match(init.result.instructions, /recall/)
+  // A bundled fact answers only questions about its main subject.
+  assert.match(init.result.instructions, /One fact per remember\. When you learn several things at once, store each with its own question, and keep a status that will change/)
   server.notify('notifications/initialized')
 
   const list = await server.request('tools/list')
   const names = list.result.tools.map((tool) => tool.name).sort()
   assert.deepEqual(names, ['dream', 'feedback', 'forget', 'hint', 'recall', 'relate', 'remember', 'review', 'search', 'stats', 'traverse'])
+  assert.match(list.result.tools.find((tool) => tool.name === 'remember').description, /^Store one durable fact .* Several facts go in separate calls/)
 
   const remember = await server.request('tools/call', {
     name: 'remember',
