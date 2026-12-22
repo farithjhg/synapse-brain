@@ -194,11 +194,35 @@ function claude(prompt, { cwd, env, mcpConfig, resume }) {
   })
 }
 
+/** A HOME of its own: nothing of this machine's Claude or Synapse setup, only what PASS lets through. */
+function isolatedEnv(home) {
+  const env = { HOME: home, CLAUDE_CONFIG_DIR: join(home, '.claude'), SYNAPSE_HOME: join(home, '.synapse'), BRAIN_HTTP_PORT: '0', IS_SANDBOX: '1' }
+  for (const name of PASS) if (process.env[name]) env[name] = process.env[name]
+  return env
+}
+
+// Each run has its own HOME, so a login kept in this machine's keychain or
+// ~/.claude is not seen. Check once that a session can reach the model before
+// starting them all, so a sign-in problem is not counted as agent behaviour.
+async function preflight() {
+  const home = mkdtempSync(join(tmpdir(), 'synapse-preflight-'))
+  mkdirSync(join(home, '.claude'), { recursive: true })
+  const mcpConfig = join(home, 'mcp.json')
+  writeFileSync(mcpConfig, JSON.stringify({ mcpServers: {} }))
+  const result = await claude('Reply with the single word: ok', { cwd: home, env: isolatedEnv(home), mcpConfig })
+  rmSync(home, { recursive: true, force: true })
+  if (!result.is_error) return
+  console.error(`A fresh claude session can't reach the model, so no run would count:\n  ${String(result.error ?? result.result ?? '').trim().slice(0, 300)}\n`)
+  console.error('Each run uses its own HOME, so the login of your own claude setup is not seen. Give it one in the environment:')
+  console.error('  export CLAUDE_CODE_OAUTH_TOKEN=...   # from: claude setup-token (uses your Claude subscription)')
+  console.error('  export ANTHROPIC_API_KEY=...         # or an API key (billed to the API)')
+  process.exit(1)
+}
+
 async function oneRun(kind, index) {
   const base = mkdtempSync(join(tmpdir(), `synapse-${kind}-${index}-`))
   const home = join(base, 'home')
   const claudeDir = join(home, '.claude')
-  const synapseHome = join(home, '.synapse')
   const project = join(base, 'project')
   mkdirSync(claudeDir, { recursive: true })
   mkdirSync(project, { recursive: true })
@@ -208,8 +232,7 @@ async function oneRun(kind, index) {
   git('add', '.')
   git('commit', '-q', '-m', 'Start')
 
-  const env = { HOME: home, CLAUDE_CONFIG_DIR: claudeDir, SYNAPSE_HOME: synapseHome, BRAIN_HTTP_PORT: '0', IS_SANDBOX: '1' }
-  for (const name of PASS) if (process.env[name]) env[name] = process.env[name]
+  const env = isolatedEnv(home)
 
   // What init writes for Claude Code: the CLAUDE.md note, the reminder and the
   // run hooks (built from the server entry), and the server entry itself.
@@ -346,6 +369,7 @@ if (rescore) {
   process.exit(0)
 }
 
+await preflight()
 const jobs = cases.flatMap((kind) => Array.from({ length: runs }, (_, index) => () => oneRun(kind, index)))
 const results = []
 await Promise.all(
@@ -360,7 +384,12 @@ await Promise.all(
 )
 
 const summary = summarize(results, cases)
-const report = { root, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), summary }
+const failedTurns = results.reduce((sum, r) => sum + r.errors, 0)
+const report = { root, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), failedTurns, summary }
 writeFileSync(join(out, 'summary.json'), JSON.stringify({ ...report, results }, null, 2))
 console.log(JSON.stringify(report, null, 2))
 console.log(`Replies and tool calls: ${out}`)
+if (failedTurns) {
+  console.error(`${failedTurns} turn(s) failed and count as nothing done: read their replies in ${out} before using these numbers.`)
+  process.exitCode = 1
+}
