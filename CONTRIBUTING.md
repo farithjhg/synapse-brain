@@ -81,6 +81,7 @@ Maintainers only. Releases publish from GitHub Actions with npm trusted publishi
 2. After it merges, create a release on GitHub (Releases → Draft a new release) with a new tag `v<version>` on `main`. Pushing the tag from a terminal works too.
 3. The Release workflow checks that the tag matches `package.json` and `server.json`, runs the tests and publishes to npm with provenance. If npm holds the version for review, approve it under Staged Packages in your npm account settings.
 4. The workflow then waits up to 30 minutes for the version to be public on npm and lists it in the official MCP Registry as `io.github.farithjhg/synapse-brain`. If it gave up waiting, run Actions → MCP Registry → Run workflow on `main` after approving.
+5. Last, it announces the version in Discussions → Announcements, from the release's notes, so there is no need to tick "Create a discussion for this release". A tag pushed from a terminal gets a release with generated notes first. The workflow that runs is the one in the tagged commit.
 
 npm's Trusted Publisher entry for `release.yml` must have **npm publish** ticked under Allowed actions; otherwise npm answers `403 OIDC permission denied`.
 

@@ -1,7 +1,8 @@
 name: Release
 
 # Push a tag like v0.1.2 (matching package.json and server.json) to publish
-# to npm, then list that version in the official MCP Registry.
+# to npm, then list that version in the official MCP Registry and announce it
+# in Discussions.
 # Both use GitHub's identity token (OIDC): no token is stored anywhere.
 # npm trusts this repository's release.yml (npmjs.com → synapse-brain →
 # Settings → Trusted Publisher, with "npm publish" under Allowed actions).
@@ -44,10 +45,13 @@ jobs:
   # npm may hold the version for approval, so the registry job waits for it.
   # It runs even when the npm job failed, because a version already waiting
   # in Staged Packages makes npm publish fail on a re-run.
+  # The called workflow narrows these per job: only its announce job can
+  # write, and only its publish job gets the identity token.
   mcp-registry:
     needs: npm
     if: ${{ !cancelled() }}
     uses: ./.github/workflows/mcp-registry.yml
     permissions:
-      contents: read
+      contents: write
+      discussions: write
       id-token: write

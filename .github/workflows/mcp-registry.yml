@@ -1,7 +1,8 @@
 name: MCP Registry
 
 # Lists the version in server.json in the official MCP Registry
-# (registry.modelcontextprotocol.io) as io.github.farithjhg/synapse-brain.
+# (registry.modelcontextprotocol.io) as io.github.farithjhg/synapse-brain,
+# then announces it in Discussions → Announcements.
 # Called by release.yml after npm. Run it by hand (Actions → MCP Registry →
 # Run workflow) when a release's registry step needs another try, for example
 # after approving a staged npm version.
@@ -11,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  id-token: write
 
 env:
   # Pinned, as the registry's guide recommends; bump deliberately.
@@ -20,6 +20,9 @@ env:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
       # The registry checks the npm version exists and carries mcpName. A
@@ -60,3 +63,40 @@ jobs:
         run: ./mcp-publisher login github-oidc
       - name: Publish to the MCP Registry
         run: ./mcp-publisher publish
+
+  # A discussion in Announcements, linked to the GitHub release, once the
+  # version is public: what "Create a discussion for this release" on the
+  # release form does, which v0.3.4 to v0.4.1 went without. A tag pushed
+  # from a terminal has no release yet: it gets one, with generated notes.
+  # Its own job, so the publisher above never holds a token that can write.
+  announce:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      discussions: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Announce the release in Discussions
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          tag="v$(node -p "require('./server.json').version")"
+          if ! release="$(gh api "repos/$GH_REPO/releases/tags/$tag" 2>/dev/null)"; then
+            gh release create "$tag" --verify-tag --generate-notes --discussion-category Announcements
+          elif [ -n "$(jq -r '.discussion_url // empty' <<<"$release")" ]; then
+            echo "$tag is already announced: $(jq -r .discussion_url <<<"$release")"
+            exit 0
+          else
+            gh api -X PATCH "repos/$GH_REPO/releases/$(jq -r .id <<<"$release")" -f discussion_category_name=Announcements >/dev/null
+          fi
+          url="$(gh api "repos/$GH_REPO/releases/tags/$tag" --jq '.discussion_url // empty')"
+          if [ -z "$url" ]; then
+            echo "::error::$tag has no discussion. Is there an Announcements category in Discussions?"
+            exit 1
+          fi
+          echo "Announced $tag: $url"
