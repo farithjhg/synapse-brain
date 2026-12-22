@@ -131,7 +131,7 @@ Recall still answers it, for apps that don't read that file. Delete its line and
 | `recall` | Answer from memory with its age and earlier answers, or say it's uncertain or unknown; only the current project's facts and global ones answer |
 | `remember` | Store a durable fact, for the current project or global (`scope`); the same question again updates it, and `replaces` supersedes another fact. A newer fact worded differently ("Where did Luis move to?" after "Where does Luis live?") is flagged as possibly replacing the old one |
 | `search` / `traverse` | Find facts and entities (people, products, acronyms) and follow links; `history` also searches retired facts |
-| `hint` | Leave an idea (a possible use case), a tip (advice for the next agent) or a next step (where work stopped); list them; resolve them as adopted, dropped or done |
+| `hint` | Leave an idea (a possible use case), a tip (advice for the next agent) or a next step (where work stopped); list them; resolve them as adopted, dropped or done. `synapse hints` in a terminal shows what became of those agents were shown |
 | `feedback` | Mark an answer helpful, wrong or outdated (both take it out of recall) or irrelevant (not needed here; the fact is unchanged) |
 | `review` | Approve or discard changes waiting for a decision |
 | `relate`, `forget`, `dream`, `stats` | Link facts, delete one, consolidate, check health |

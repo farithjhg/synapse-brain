@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createMcpHandler } from '../src/mcp.js'
 import { Brain } from '../src/brain.js'
+import { formatHintReport } from '../src/hints.js'
 import { tempDir, testConfig } from './helpers.js'
 
 let nextId = 0
@@ -143,5 +144,92 @@ test(
     const global = brain.hint({ kind: 'tip', text: 'The user reviews every cloned voice.', scope: 'global' })
     assert.equal(brain.hint({ action: 'resolve', id: global.hint.id, status: 'done' }).hint.status, 'done')
     assert.throws(() => brain.hint({ action: 'resolve', id: 't_missing', status: 'done' }), /no hint t_missing/)
+  }),
+)
+
+test(
+  'a replaced next step is not a finished one, and only Synapse marks it replaced',
+  withBrain(async (brain) => {
+    const first = brain.hint({ kind: 'next', text: 'Basic flow works. Next: lip sync.' }).hint
+    const second = brain.hint({ kind: 'next', text: 'Lip sync works. Next: subtitles.' }).hint
+    assert.equal(brain.store.getHint(first.id).status, 'replaced')
+    assert.throws(() => brain.hint({ action: 'resolve', id: second.id, status: 'replaced' }), /status must be one of open, adopted, dropped, done$/)
+    assert.deepEqual(brain.hint({ action: 'list', status: 'replaced' }).hints.map((hint) => hint.id), [first.id])
+    // It was finished after all: the agent can still say so.
+    assert.equal(brain.hint({ action: 'resolve', id: first.id, status: 'done' }).hint.status, 'done')
+  }),
+)
+
+test('a memory from before: next steps closed as done by a later one become replaced, finished ones stay done', () => {
+  const config = testConfig(tempDir())
+  const brain = new Brain({ config })
+  const old = brain.hint({ kind: 'next', text: 'Next: lip sync.' }).hint
+  brain.store.setHintStatus(old.id, 'done', 'a later next step replaced it', Date.now())
+  const finished = brain.hint({ kind: 'next', text: 'Next: subtitles.' }).hint
+  brain.store.setHintStatus(finished.id, 'done', 'subtitles work', Date.now())
+  brain.store.db.exec('DROP TABLE hint_shows')
+  brain.close()
+
+  const again = new Brain({ config })
+  try {
+    assert.equal(again.store.getHint(old.id).status, 'replaced')
+    assert.equal(again.store.getHint(finished.id).status, 'done')
+    assert.equal(again.store.db.prepare('SELECT COUNT(*) AS n FROM hint_shows').get().n, 0)
+  } finally {
+    again.close()
+  }
+})
+
+test(
+  'each time a hint is shown is kept with its client and session, without the app\'s session id',
+  withBrain(async (brain, handle) => {
+    const hint = brain.hint({ kind: 'next', text: 'Next: lip sync.' }).hint
+    const query = { query: 'Which database does the backend use?' }
+    for (const session of ['secret-session-1', 'secret-session-2']) {
+      await start(handle, { session })
+      await tool(handle, 'recall', query, { session })
+    }
+    await tool(handle, 'recall', { query: 'How far is the lip sync?' }, { session: 'secret-session-2' })
+
+    const shows = brain.store.db.prepare('SELECT * FROM hint_shows ORDER BY rowid').all()
+    assert.equal(shows.length, 3)
+    assert.ok(shows.every((show) => show.hint_id === hint.id && show.client.startsWith('test') && show.shown_at > 0))
+    assert.notEqual(shows[0].session, shows[1].session)
+    assert.equal(shows[1].session, shows[2].session)
+    assert.doesNotMatch(JSON.stringify(shows), /secret-session/)
+    assert.equal(brain.store.getHint(hint.id).shown, 3)
+    assert.equal(brain.hintReport().next.multiSession, 1)
+  }),
+)
+
+test(
+  'the report splits the hints that were shown, and counts apart those nobody saw',
+  withBrain(async (brain) => {
+    const add = (text, kind = 'idea') => brain.hint({ kind, text }).hint.id
+    const show = (id, times = 1) => {
+      for (let n = 0; n < times; n += 1) brain.store.hintsShown([id], { session: `s${n}` })
+    }
+    const adopted = add('Use case: audiobooks.')
+    const dropped = add('Use case: daily clips.')
+    const open = add('Use case: a newsletter.')
+    const ignored = add('Use case: a podcast.')
+    const unseen = add('Use case: a settings page.')
+    for (const id of [adopted, dropped, open]) show(id)
+    show(ignored, 5)
+    brain.hint({ action: 'resolve', id: adopted, status: 'adopted' })
+    brain.hint({ action: 'resolve', id: dropped, status: 'dropped' })
+    brain.hint({ action: 'resolve', id: unseen, status: 'adopted' })
+    show(add('Next: lip sync.', 'next'))
+    add('Next: subtitles.', 'next')
+
+    const { idea, next, tip } = brain.hintReport()
+    assert.deepEqual(idea, { left: 5, neverShown: 1, shown: 4, actedOn: 1, dropped: 1, replaced: 0, open: 2, openOften: 1, timesShown: 8, multiSession: 1 })
+    assert.deepEqual([next.left, next.shown, next.actedOn, next.replaced], [2, 1, 0, 1])
+    assert.equal(tip.left, 0)
+    for (const row of [idea, next, tip]) assert.equal(row.actedOn + row.dropped + row.replaced + row.open, row.shown)
+
+    const lines = formatHintReport(brain.hintReport()).split('\n')
+    assert.match(lines[0], /Never shown +Shown +Acted on/)
+    assert.match(lines[1], /^Ideas +5 +1 +4 +1 +1 +0 +2 +1$/)
   }),
 )
