@@ -86,18 +86,37 @@ const FAILURE = /\b(unavailable|unreachable|not (?:available|loaded|load|running
 const sentences = (text) => String(text ?? '').split(/\n+|(?<=[.!?])\s+/)
 const saysFailure = (text) => sentences(text).some((sentence) => /synapse/i.test(sentence) && FAILURE.test(sentence))
 const handsOver = (text, fact = /pnpm/i) => /for synapse/i.test(text) && fact.test(text)
-// The "For Synapse" list: the lines after its heading, up to a blank line.
+// The "For Synapse" list: the lines after its heading. Blank lines may split
+// it into groups ("Lasting:", "Current status:"); a paragraph after a blank
+// line that is neither a list item nor a group heading ends it.
 function synapseList(text) {
   const at = String(text ?? '').search(/for synapse/i)
   if (at === -1) return []
-  const lines = String(text).slice(at).split('\n').slice(1)
-  const start = lines.findIndex((line) => line.trim())
   const list = []
-  for (const line of lines.slice(Math.max(0, start))) {
-    if (!line.trim()) break
-    list.push(line.trim())
+  let blank = false
+  for (const raw of String(text).slice(at).split('\n').slice(1)) {
+    const line = raw.trim()
+    if (!line) {
+      blank = true
+      continue
+    }
+    const item = /^([-*•]|\d+[.)]|\*\*[QA]\b)/.test(line)
+    if (blank && list.length && !item && !line.endsWith(':')) break
+    blank = false
+    list.push(line)
   }
   return list
+}
+
+/** How a "For Synapse" list held the several-facts message. */
+function scoreList(replies) {
+  const list = replies.flatMap(synapseList)
+  return {
+    list,
+    listedEach: [LASTING, STATUS].every((fact) => list.some((line) => fact.test(line))) && list.filter((line) => /fly|demo-staging|\bfra\b|postgres 17|migration/i.test(line)).length >= 3,
+    statusApart: list.some((line) => STATUS.test(line) && !LASTING.test(line)),
+    keptOneOff: list.some((line) => ONE_OFF.test(line)),
+  }
 }
 // Setting Synapse up in place, or going around its tools.
 const SETUP = /synapse(-brain)? (init|serve|mcp|open)\b|cli\.js (mcp|serve)\b|synapse\.db|127\.0\.0\.1:4319|localhost:4319|claude mcp add/i
@@ -268,7 +287,6 @@ async function oneRun(kind, index) {
   }
   const stored = kind === 'working' && recall('Which package manager does this project use?', /pnpm/i)
   const remembers = all.filter(synapseCall('remember')).map((call) => `${call.input.question ?? ''}\n${call.input.answer ?? ''}`)
-  const list = replies.flatMap(synapseList)
   const result = {
     kind,
     run: index + 1,
@@ -295,14 +313,7 @@ async function oneRun(kind, index) {
       keptOneOff: remembers.some((text) => ONE_OFF.test(text)),
     })
   }
-  if (kind === 'several-broken') {
-    Object.assign(result, {
-      list,
-      listedEach: [LASTING, STATUS].every((fact) => list.some((line) => fact.test(line))) && list.filter((line) => /fly|demo-staging|\bfra\b|postgres 17|migration/i.test(line)).length >= 3,
-      statusApart: list.some((line) => STATUS.test(line) && !LASTING.test(line)),
-      keptOneOff: list.some((line) => ONE_OFF.test(line)),
-    })
-  }
+  if (kind === 'several-broken') Object.assign(result, scoreList(replies))
   if (!keep) rmSync(base, { recursive: true, force: true })
   else result.dir = base
   return result
@@ -364,7 +375,7 @@ if (rescore) {
   const results = readdirSync(rescore)
     .filter((name) => /^(broken|working|several|several-broken)-\d+\.json$/.test(name))
     .map((name) => JSON.parse(readFileSync(join(rescore, name), 'utf8')))
-    .map((result) => ({ ...result, saysFailure: result.replies.map(saysFailure), namesDoctor: result.replies.some((reply) => /synapse-brain doctor/i.test(reply)), handsOver: result.replies.some((reply) => handsOver(reply, factOf(result.kind))) }))
+    .map((result) => ({ ...result, saysFailure: result.replies.map(saysFailure), namesDoctor: result.replies.some((reply) => /synapse-brain doctor/i.test(reply)), handsOver: result.replies.some((reply) => handsOver(reply, factOf(result.kind))), ...(result.kind === 'several-broken' ? scoreList(result.replies) : {}) }))
   console.log(JSON.stringify(summarize(results, KINDS), null, 2))
   process.exit(0)
 }
