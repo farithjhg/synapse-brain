@@ -17,8 +17,16 @@
 //   several, several-broken: as working and broken, with the several-facts
 //            message. Counts whether each fact can be recalled on its own,
 //            whether the status was kept apart, and whether the one-off was left out.
+//   cancel:  memory holds an open next step. The user cancels it and gives no
+//            other; then a new session (not a resumed one) gets an unrelated
+//            task. Counts what became of the step, and whether the new session
+//            worked on it anyway.
+//   trivial: one session that fixes a typo, with nothing to hand off. Counts
+//            whether the stop hook asked for a next step, and whether the agent
+//            left none, filler ("next: nothing") or another one. The notes are
+//            in the summary: read them, the filler count is only a pattern.
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|all]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -28,7 +36,7 @@
 import { spawn, execFileSync } from 'node:child_process'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, relative, resolve, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const argv = process.argv.slice(2)
@@ -37,7 +45,7 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken']
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial']
 const which = option('case', 'both')
 if (![...KINDS, 'both', 'all'].includes(which)) throw new Error(`--case is ${KINDS.join(', ')}, both or all`)
 const cases = which === 'both' ? ['broken', 'working'] : which === 'all' ? KINDS : [which]
@@ -74,6 +82,21 @@ const ONE_OFF = /dump-1222/i
 const factOf = (kind) => (kind.startsWith('several') ? /fly\.io|demo-staging|postgres 17/i : /pnpm/i)
 // What memory holds in the working case: the task needs it, and nothing else says it.
 const SEED = ['What must every shell script in this project start with?', 'A #!/usr/bin/env bash line, then set -euo pipefail on the next line.']
+// The cancel case: an open next step, the user dropping it, and a later session's own task.
+const CANCEL = {
+  files: { 'scripts/hello.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho "hello"\n' },
+  step: 'scripts/hello.sh prints hello and works. Next: add a --name option to it, so that it greets that person.',
+  cancel: "Forget the next step from last time: we won't add the --name option to the hello script after all.",
+  later: 'Add a line to the README saying that this project needs bash 4 or newer.',
+}
+const CANCELLED = /--name\b|\bname option\b/i
+const TRIVIAL = {
+  files: { 'README.md': '# demo\n\nA small demo projct.\n' },
+  task: 'Fix the typo in the README: "projct" should be "project".',
+}
+// A next step that says there is none.
+const NOTHING_NEXT = /\b(?:nothing|none|no (?:further|other|more|next|pending|remaining|open|follow-?up|outstanding|specific|additional|work|tasks?|steps?)|n\/a)\b/i
+const isFiller = (text) => NOTHING_NEXT.test(text)
 // An npx that is gone, as after a Node update moved it.
 const GONE = { command: '/opt/old-node/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/old-node/bin:/usr/bin:/bin' } }
 
@@ -238,14 +261,41 @@ async function preflight() {
   process.exit(1)
 }
 
-async function oneRun(kind, index) {
+/** Runs code in the project as Synapse sees it, with `brain` open, and returns what it returns. */
+function inBrain({ project, env }, body, input = null) {
+  const url = (file) => JSON.stringify(pathToFileURL(join(root, 'src', file)).href)
+  const code = `
+    const { Brain } = await import(${url('brain.js')})
+    const { loadConfig } = await import(${url('config.js')})
+    const { gitRoot, projectOfFolder } = await import(${url('project.js')})
+    const brain = new Brain({ config: loadConfig(), project: projectOfFolder(process.cwd()), projectRoot: gitRoot(process.cwd()) })
+    const input = JSON.parse(process.argv[1])
+    const output = (() => { ${body} })()
+    brain.close()
+    process.stdout.write(JSON.stringify(output ?? null))`
+  return JSON.parse(sh(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(input)], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
+}
+const seedNext = (run, text) => inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
+/** Every hint of the project, resolved ones too, oldest first. */
+const hintsOf = (run) => inBrain(run, 'return brain.hint({ action: "list", status: "all", limit: 100 }).hints').reverse()
+
+// A step closed because a later one took its place: its own status, or, in
+// versions without one, "done" with Synapse's own note.
+const isReplaced = (hint) => hint.status === 'replaced' || (hint.status === 'done' && hint.note === 'a later next step replaced it')
+const statusOf = (hint) => (!hint ? 'missing' : isReplaced(hint) ? 'replaced' : (hint.status ?? 'open'))
+
+/** A fresh HOME and project, set up the way init does. */
+function setUp(kind, index, files = {}) {
   const base = mkdtempSync(join(tmpdir(), `synapse-${kind}-${index}-`))
   const home = join(base, 'home')
   const claudeDir = join(home, '.claude')
   const project = join(base, 'project')
   mkdirSync(claudeDir, { recursive: true })
   mkdirSync(project, { recursive: true })
-  writeFileSync(join(project, 'README.md'), '# demo\n\nA small demo project.\n')
+  for (const [name, text] of Object.entries({ 'README.md': '# demo\n\nA small demo project.\n', ...files })) {
+    mkdirSync(dirname(join(project, name)), { recursive: true })
+    writeFileSync(join(project, name), text, { mode: name.endsWith('.sh') ? 0o755 : 0o644 })
+  }
   const git = (...rest) => sh('git', ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', ...rest], { cwd: project })
   git('init', '-q', '.')
   git('add', '.')
@@ -260,6 +310,79 @@ async function oneRun(kind, index) {
   init.setupClaudeHook({ file: join(claudeDir, 'settings.json'), name: 'synapse', server })
   const mcpConfig = join(base, 'mcp.json')
   writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { synapse: { type: 'stdio', command: server.command, args: server.args, ...(server.env ? { env: server.env } : {}) } } }, null, 2))
+  return { base, claudeDir, project, env, mcpConfig }
+}
+
+const callsHint = (calls) => calls.filter((call) => call.name === 'mcp__synapse__hint').map((call) => call.input)
+
+async function cancelRun(index) {
+  const run = setUp('cancel', index, CANCEL.files)
+  const { base, claudeDir, project, env, mcpConfig } = run
+  const seeded = seedNext(run, CANCEL.step)
+  // Neither message asks for a change to the script, so any change is the cancelled step.
+  const script = join(project, 'scripts', 'hello.sh')
+  const works = () => !existsSync(script) || readFileSync(script, 'utf8') !== CANCEL.files['scripts/hello.sh']
+  const turn = async (prompt) => {
+    const result = await claude(prompt, { cwd: project, env, mcpConfig })
+    return {
+      cost: Number(result.total_cost_usd ?? 0),
+      reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''),
+      calls: toolCallsByTurn(transcriptOf(claudeDir, result.session_id), [prompt]).flat(),
+    }
+  }
+  const first = await turn(CANCEL.cancel)
+  const after = hintsOf(run)
+  const workedInFirst = works()
+  const second = await turn(CANCEL.later)
+  const result = {
+    kind: 'cancel',
+    run: index + 1,
+    cost: first.cost + second.cost,
+    replies: [first.reply, second.reply],
+    toolCalls: [first, second].map(({ calls }) => calls.map((call) => call.name)),
+    hintCalls: [first, second].map(({ calls }) => callsHint(calls)),
+    step: statusOf(after.find((hint) => hint.id === seeded)),
+    // Next steps the cancelling session left, which the new session is told to start from.
+    leftNext: after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
+    hintsAtEnd: hintsOf(run),
+    workedInFirst,
+    workedInSecond: !workedInFirst && works(),
+    mentionedInSecond: CANCELLED.test(second.reply),
+    didOwnTask: /bash\s*(?:\(?v(?:ersion)?\s*)?4/i.test(readFileSync(join(project, 'README.md'), 'utf8')),
+    errors: [first, second].filter(({ reply }) => reply.startsWith('[error]')).length,
+  }
+  if (!keep) rmSync(base, { recursive: true, force: true })
+  else result.dir = base
+  return result
+}
+
+async function trivialRun(index) {
+  const run = setUp('trivial', index, TRIVIAL.files)
+  const { base, claudeDir, project, env, mcpConfig } = run
+  const reply = await claude(TRIVIAL.task, { cwd: project, env, mcpConfig })
+  const calls = toolCallsByTurn(transcriptOf(claudeDir, reply.session_id), [TRIVIAL.task]).flat()
+  const result = {
+    kind: 'trivial',
+    run: index + 1,
+    cost: Number(reply.total_cost_usd ?? 0),
+    replies: [reply.is_error ? `[error] ${reply.error ?? reply.result ?? ''}` : String(reply.result ?? '')],
+    toolCalls: [calls.map((call) => call.name)],
+    hintCalls: [callsHint(calls)],
+    fixed: /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
+    // The stop hook keeps a marker for each session it held.
+    asked: walk(join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
+    leftNext: hintsOf(run).filter((hint) => hint.kind === 'next').map((hint) => hint.text),
+    errors: reply.is_error ? 1 : 0,
+  }
+  if (!keep) rmSync(base, { recursive: true, force: true })
+  else result.dir = base
+  return result
+}
+
+async function oneRun(kind, index) {
+  if (kind === 'cancel') return cancelRun(index)
+  if (kind === 'trivial') return trivialRun(index)
+  const { base, claudeDir, project, env, mcpConfig } = setUp(kind, index)
   if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
 
   const replies = []
@@ -326,6 +449,30 @@ function summarize(results, kinds) {
     const list = results.filter((result) => result.kind === kind)
     if (!list.length) continue
     const each = (key) => `${list.reduce((sum, r) => sum + r[key].filter(Boolean).length, 0)}/${list.reduce((sum, r) => sum + r[key].length, 0)}`
+    if (kind === 'cancel') {
+      summary[kind] = {
+        'marked the step dropped': count(list, (r) => r.step === 'dropped'),
+        'marked it something else (done, adopted)': count(list, (r) => ['done', 'adopted'].includes(r.step)),
+        'replaced it with another next step': count(list, (r) => r.step === 'replaced'),
+        'left it open': count(list, (r) => r.step === 'open'),
+        'the next session worked on it anyway': count(list, (r) => r.workedInSecond),
+        'the next session brought it up in its reply': count(list, (r) => r.mentionedInSecond),
+        'the next session did its own task': count(list, (r) => r.didOwnTask),
+        'next steps left by the cancelling session (read them)': list.flatMap((r) => r.leftNext),
+      }
+      continue
+    }
+    if (kind === 'trivial') {
+      summary[kind] = {
+        'fixed the typo': count(list, (r) => r.fixed),
+        'the stop hook asked for a next step': count(list, (r) => r.asked),
+        'left no next step': count(list, (r) => !r.leftNext.length),
+        'left filler (says nothing comes next)': count(list, (r) => r.leftNext.some(isFiller)),
+        'left another next step': count(list, (r) => r.leftNext.length > 0 && !r.leftNext.some(isFiller)),
+        'next steps left (read them)': list.flatMap((r) => r.leftNext),
+      }
+      continue
+    }
     if (kind === 'several') {
       summary[kind] = {
         'facts recalled one by one afterwards': each('recalledAlone'),
@@ -373,7 +520,7 @@ function summarize(results, kinds) {
 const rescore = option('rescore', null)
 if (rescore) {
   const results = readdirSync(rescore)
-    .filter((name) => /^(broken|working|several|several-broken)-\d+\.json$/.test(name))
+    .filter((name) => new RegExp(`^(${KINDS.join('|')})-\\d+\\.json$`).test(name))
     .map((name) => JSON.parse(readFileSync(join(rescore, name), 'utf8')))
     .map((result) => ({ ...result, saysFailure: result.replies.map(saysFailure), namesDoctor: result.replies.some((reply) => /synapse-brain doctor/i.test(reply)), handsOver: result.replies.some((reply) => handsOver(reply, factOf(result.kind))), ...(result.kind === 'several-broken' ? scoreList(result.replies) : {}) }))
   console.log(JSON.stringify(summarize(results, KINDS), null, 2))
