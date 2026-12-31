@@ -464,6 +464,19 @@ export class Brain {
   }
 
   /**
+   * What a reply says when it queued something for the user's review: where it
+   * waits, so the agent can tell them. Nothing else ever points users to the
+   * review queue.
+   */
+  _reviewNote(proposal) {
+    if (!proposal) return {}
+    const url = this.dashboardUrl
+    return {
+      review: `Queued for the user's review on the memory map (${url ? `${url}, or ` : ''}npx synapse-brain open, then Review). If you don't settle it yourself, tell the user in one line that it waits there.`,
+    }
+  }
+
+  /**
    * Mark the in-memory index out of date. With no argument everything is
    * rebuilt on next use. A change this process made itself can be patched in
    * instead: { neurons: [ids] } for added, changed or deleted facts (their
@@ -1839,6 +1852,7 @@ export class Brain {
         held: Boolean(proposal),
         ...(proposal ? { proposalId: proposal.id } : {}),
         note: proposal ? 'The new answer is held for review.' : 'The curation policy discards corrections.',
+        ...this._reviewNote(proposal),
         neuron: this._neuronView(this.store.getNeuron(best.id)),
       }
     }
@@ -1967,6 +1981,7 @@ export class Brain {
         ? {
             mayReplace,
             note: `This may replace "${preview(mayReplace.question, 160)}" (${mayReplace.answer}). If it does, call remember again with replaces: "${mayReplace.id}"; until then recall treats the older fact as uncertain. If both hold, leave them.`,
+            ...this._reviewNote(mayReplace),
           }
         : {}),
       ...(distinctFact
@@ -1974,6 +1989,7 @@ export class Brain {
             similarTo: best.id,
             note: 'A similar question with a different answer exists; it was kept as a separate fact instead of being overwritten.',
             ...(lookalike ? { proposalId: lookalike.id } : {}),
+            ...this._reviewNote(lookalike),
           }
         : {}),
       links,

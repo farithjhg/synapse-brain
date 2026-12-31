@@ -116,6 +116,7 @@ export function resolveHint(brain, input = {}, { ago, scope = '' }) {
   if (note && findSecret(note)) throw new Error('Not stored: the note looks like a secret.')
   const now = Date.now()
   brain.store.setHintStatus(hint.id, status, note, now)
+  brain.emit?.({ type: 'hint', id: hint.id, kind: hint.kind, status })
   const after = brain.store.getHint(hint.id)
   return {
     resolved: true,
@@ -234,5 +235,7 @@ export function formatHintReport(report) {
 Acted on, dropped, replaced and still open split the hints that were shown.
 "Acted on" is a floor: a hint that helped but was never resolved counts as still open.
 A replaced next step may have been finished first; Synapse can't tell.
+
+The open ones, with their text, are on the memory map: npx synapse-brain open
 `
 }

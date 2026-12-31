@@ -1126,7 +1126,7 @@ function handleEvent(event) {
       pulse([event.id])
     }
     scheduleRefresh(500)
-  } else if (['review', 'dream', 'forget'].includes(event.type)) {
+  } else if (['review', 'dream', 'forget', 'hint'].includes(event.type)) {
     scheduleRefresh(300)
   }
 }

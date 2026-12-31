@@ -331,3 +331,19 @@ test(
     for (let i = 0; i < 3; i += 1) assert.equal((await ask('')).hints?.length, 1)
   }),
 )
+
+test('the hints report ends with where to read the open ones', () => {
+  const empty = { left: 0, neverShown: 0, shown: 0, actedOn: 0, dropped: 0, replaced: 0, open: 0, openOften: 0 }
+  assert.match(formatHintReport({ idea: empty, tip: empty, next: empty }), /memory map: npx synapse-brain open\n$/)
+})
+
+test(
+  'leaving and resolving a hint both tell the memory map, so its hints panel updates live',
+  withBrain(async (brain) => {
+    const seen = []
+    brain.events.on('event', (event) => seen.push(event))
+    const left = brain.hint({ kind: 'next', text: 'Next: add the subtitles export.' })
+    brain.hint({ action: 'resolve', id: left.hint.id, status: 'done' })
+    assert.deepEqual(seen.filter((event) => event.type === 'hint').map((event) => event.status ?? 'open'), ['open', 'done'])
+  }),
+)

@@ -598,13 +598,15 @@ export function formatInit({ server, results }, { dryRun = false, dashboard = 'h
   if (!results.some((result) => result.status !== 'not-found')) {
     lines.push(`No supported app found. Name one with --client ${knownClients().map((client) => client.id).join('|')}.`)
   }
-  const login = results.find((result) => result.id === 'dashboard-login')
-  if (login?.remove) lines.push(`Memory map: ${dashboard}, started at every login. To stop that: ${login.remove}`)
-  else if (!login) lines.push(`Memory map: ${dashboard} (opens while an agent is connected; run \`synapse serve\`, or init with --dashboard-at-login to keep it on)`)
-  else lines.push(`Memory map: ${dashboard}`)
-  lines.push('  It is private to your account: open it the first time with `npx synapse-brain open`.')
   const timer = results.find((result) => result.id === 'doctor-timer')
   if (timer?.remove) lines.push(`Health check: every six hours, shown on the memory map. To stop it: ${timer.remove}`)
   lines.push('Better recall: install Ollama and run `ollama pull embeddinggemma`. Synapse uses it automatically.')
+  // Last, and set apart: the one thing to try after setup. People who never
+  // open the map don't know it exists.
+  const login = results.find((result) => result.id === 'dashboard-login')
+  lines.push('', 'See what your agents remember:  npx synapse-brain open')
+  lines.push(`  The memory map (${dashboard}): every fact and how they link, the notes agents leave each other, and what waits for your review. Private to your account.`)
+  if (login?.remove) lines.push(`  Started at every login. To stop that: ${login.remove}`)
+  else if (!login) lines.push('  `open` starts it when no agent app has it running; init with --dashboard-at-login keeps it on.')
   return `${lines.join('\n')}\n`
 }
