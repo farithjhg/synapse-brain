@@ -7,7 +7,8 @@ import { findSecret } from './secrets.js'
  *
  * - idea: something possible, not yet checked ("use case: dub my courses").
  * - tip:  practical advice learned on the way ("keep each cloned voice's consent").
- * - next: where work stopped (a breadcrumb); a new one closes the one before.
+ * - next: where work stopped (a breadcrumb); a new one closes the one before
+ *         on the same branch, so parallel worktrees don't close each other's.
  *
  * A hint never answers recall: facts do. Recall carries at most a few open
  * hints that share words with the question or its answer, labelled as
@@ -26,6 +27,10 @@ const RESOLVE_STATUSES = HINT_STATUSES.filter((status) => status !== 'replaced')
 const SHOWN_OFTEN = 5
 
 const MAX_SHOWN = 3
+// A hint that fits the topic again and again in one long session is shown this
+// many times there, then left out: the agent has it, and a reminder seen over
+// and over teaches it to skip them.
+const SHOWN_PER_SESSION = 2
 const MAX_TEXT = 600
 
 // Words that carry no topic, in English and Spanish, stemmed like the hints
@@ -43,20 +48,26 @@ const topicWords = (text) => new Set([...wordTokens(text)].filter((token) => !NO
 
 const clean = (value, max) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max)
 
-function view(hint, ago, now) {
+/** A hint as a reply shows it. Its branch is named only when it isn't the one checked out now. */
+function view(hint, ago, now, branch = '') {
   return {
     id: hint.id,
     kind: hint.kind,
     text: hint.text,
     left: ago(hint.createdAt, now),
+    ...(hint.branch && hint.branch !== branch ? { branch: hint.branch } : {}),
     ...(hint.about ? { about: hint.about } : {}),
     ...(hint.status !== 'open' ? { status: hint.status } : {}),
     ...(hint.note ? { note: hint.note } : {}),
   }
 }
 
-/** Leave a hint. A new `next` closes the open one before it in the same scope. */
-export function addHint(brain, input = {}, { ago, scope }) {
+/**
+ * Leave a hint. A new `next` closes the open one before it in the same scope
+ * and on the same branch; one left with no branch (by an older version, or outside git)
+ * is closed by any.
+ */
+export function addHint(brain, input = {}, { ago, scope, branch = '' }) {
   const kind = String(input.kind ?? '').trim()
   if (!HINT_KINDS.includes(kind)) throw new Error(`hint kind must be one of ${HINT_KINDS.join(', ')}`)
   const text = clean(input.text, MAX_TEXT)
@@ -70,20 +81,20 @@ export function addHint(brain, input = {}, { ago, scope }) {
     const closed = []
     if (kind === 'next') {
       for (const hint of brain.store.hintsIn(scope)) {
-        if (hint.kind === 'next' && hint.status === 'open' && hint.scope === scope) {
+        if (hint.kind === 'next' && hint.status === 'open' && hint.scope === scope && (hint.branch === branch || hint.branch === '')) {
           brain.store.setHintStatus(hint.id, 'replaced', 'a later next step replaced it', now)
           closed.push(hint.id)
         }
       }
     }
-    const hint = brain.store.addHint({ id: newId('t'), kind, text, scope, about, status: 'open', createdAt: now })
+    const hint = brain.store.addHint({ id: newId('t'), kind, text, scope, about, status: 'open', createdAt: now, branch })
     brain.emit?.({ type: 'hint', id: hint.id, kind })
-    return { stored: true, hint: view(hint, ago, now), ...(closed.length ? { closed } : {}) }
+    return { stored: true, hint: view(hint, ago, now, branch), ...(closed.length ? { closed } : {}) }
   })
 }
 
 /** Hints of this project and the global ones, open first unless asked otherwise. */
-export function listHints(brain, input = {}, { ago, scope }) {
+export function listHints(brain, input = {}, { ago, scope, branch = '' }) {
   const now = Date.now()
   const kind = input.kind ? String(input.kind) : null
   const status = input.status ? String(input.status) : 'open'
@@ -91,7 +102,7 @@ export function listHints(brain, input = {}, { ago, scope }) {
     .hintsIn(scope)
     .filter((hint) => (!kind || hint.kind === kind) && (status === 'all' || hint.status === status))
     .slice(0, Math.min(100, Math.max(1, Number(input.limit) || 20)))
-  return { hints: hints.map((hint) => view(hint, ago, now)), counts: brain.store.countHints(scope) }
+  return { hints: hints.map((hint) => view(hint, ago, now, branch)), counts: brain.store.countHints(scope) }
 }
 
 /** Say what became of a hint: adopted, dropped, done (or open again). A hint of this project or a global one; another project's hint reads as missing. */
@@ -105,6 +116,7 @@ export function resolveHint(brain, input = {}, { ago, scope = '' }) {
   if (note && findSecret(note)) throw new Error('Not stored: the note looks like a secret.')
   const now = Date.now()
   brain.store.setHintStatus(hint.id, status, note, now)
+  brain.emit?.({ type: 'hint', id: hint.id, kind: hint.kind, status })
   const after = brain.store.getHint(hint.id)
   return {
     resolved: true,
@@ -118,10 +130,12 @@ export function resolveHint(brain, input = {}, { ago, scope = '' }) {
 /**
  * The open hints to carry next to a recall: those that share topic words
  * with the question or with the fact that answered it, or that were left
- * about that fact. With `trail`, also the latest open next step, so an agent
- * starting a session picks up where the last one stopped.
+ * about that fact, less those already shown SHOWN_PER_SESSION times in this
+ * session. With `trail`, also the latest open next step, so an agent starting
+ * a session picks up where the last one stopped: this branch's, else one left
+ * with no branch, else the latest on any branch (named, so the agent knows).
  */
-export function hintsForRecall(brain, { query, result, scope, trail = false, session = '', client = '', ago }) {
+export function hintsForRecall(brain, { query, result, scope, trail = false, session = '', client = '', branch = '', ago }) {
   const open = brain.store.hintsIn(scope).filter((hint) => hint.status === 'open')
   const facts = brain._snapshot().neurons.filter((neuron) => neuron.scope === scope).length
   const now = Date.now()
@@ -129,8 +143,10 @@ export function hintsForRecall(brain, { query, result, scope, trail = false, ses
   if (open.length) {
     const answeredId = result?.neuron?.id ?? null
     const words = topicWords(`${query} ${result?.neuron?.question ?? ''} ${result?.answer ?? ''}`)
+    const seen = brain.store.showsInSession(session)
     const ranked = []
     for (const hint of open) {
+      if ((seen.get(hint.id) ?? 0) >= SHOWN_PER_SESSION) continue
       const own = topicWords(hint.text)
       let shared = 0
       for (const word of own) if (words.has(word)) shared += 1
@@ -141,12 +157,13 @@ export function hintsForRecall(brain, { query, result, scope, trail = false, ses
     ranked.sort((a, b) => b.score - a.score || b.hint.createdAt - a.hint.createdAt)
     const shown = ranked.slice(0, MAX_SHOWN).map((entry) => entry.hint)
     if (trail) {
-      const latest = open.find((hint) => hint.kind === 'next')
+      const nexts = open.filter((hint) => hint.kind === 'next')
+      const latest = nexts.find((hint) => hint.branch === branch) ?? nexts.find((hint) => hint.branch === '') ?? nexts[0]
       if (latest && !shown.some((hint) => hint.id === latest.id)) shown.unshift(latest)
     }
     if (shown.length) {
       brain.store.hintsShown(shown.map((hint) => hint.id), { session, client, now })
-      out.hints = shown.map((hint) => view(hint, ago, now))
+      out.hints = shown.map((hint) => view(hint, ago, now, branch))
       out.hintsNote =
         'Hints are not facts: ideas, tips and next steps left by earlier agents. Use one if it helps, mention ideas to the user rather than acting on them, and call hint resolve when one is adopted, dropped or done.'
     }
@@ -218,5 +235,7 @@ export function formatHintReport(report) {
 Acted on, dropped, replaced and still open split the hints that were shown.
 "Acted on" is a floor: a hint that helped but was never resolved counts as still open.
 A replaced next step may have been finished first; Synapse can't tell.
+
+The open ones, with their text, are on the memory map: npx synapse-brain open
 `
 }

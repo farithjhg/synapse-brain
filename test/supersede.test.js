@@ -136,3 +136,19 @@ test('a bare answer to "Where did Luis move to?" still flags the older fact', as
     brain.close()
   }
 })
+
+test('a fact queued for review says where it waits, so the agent can tell the user', () => {
+  const { brain } = testBrain(tempDir())
+  try {
+    brain.remember({ question: 'Where does Luis live?', answer: 'New York' })
+    const moved = brain.remember({ question: 'Where did Luis move to?', answer: 'Luis moved to San Francisco' })
+    assert.ok(moved.mayReplace)
+    assert.match(moved.review, /user's review on the memory map \(.*npx synapse-brain open, then Review\)/)
+    assert.match(moved.review, /tell the user in one line/)
+    // Nothing queued, nothing said.
+    const plain = brain.remember({ question: 'What does Luis drink?', answer: 'Coffee' })
+    assert.equal(plain.review, undefined)
+  } finally {
+    brain.close()
+  }
+})

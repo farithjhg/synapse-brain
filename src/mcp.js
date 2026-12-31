@@ -39,7 +39,7 @@ A recalled answer says how long ago it was taught. If it is old and about someth
 Hints (ideas, tips, next steps) sit next to the facts, for the agents that come later. They never answer recall; recall carries the open ones that fit the question in hints, and the first recall of a session also carries where the last one stopped. Leave them with hint add, written in the user's language:
 - idea: a possible use case or improvement worth the user's decision: one the user brings up (even if a similar one is noted), or, for a new project once the basic flow works, a few you see.
 - tip: practical advice that will save the next agent time.
-- next: what was done and what comes next, when the user says so or you stop with work unfinished. A new next closes the one before.
+- next: what was done and what comes next, when the user says so or you stop with work unfinished. A new next closes the one before on the same git branch.
 Mention ideas to the user rather than acting on them. When a hint is adopted, dropped or done, call hint resolve; an adopted idea that became a decision is also worth remembering as a fact.
 
 After recall returns a fact, call feedback with its id: helpful (it was right and you used it; a fact you taught in this task doesn't count), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). wrong and outdated take it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
@@ -239,7 +239,7 @@ const TOOLS = [
   {
     name: 'hint',
     title: 'Leave or resolve a hint',
-    description: 'Ideas, tips and next steps for later agents, kept apart from facts. add: kind idea (a possible use case or improvement), tip (practical advice) or next (where work stopped; replaces the open one). list: open hints of this project. resolve: say a hint was adopted, dropped or done.',
+    description: 'Ideas, tips and next steps for later agents, kept apart from facts. add: kind idea (a possible use case or improvement), tip (practical advice) or next (where work stopped; replaces the open one on this branch). list: open hints of this project. resolve: say a hint was adopted, dropped or done.',
     inputSchema: {
       type: 'object',
       properties: {

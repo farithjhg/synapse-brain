@@ -85,7 +85,7 @@ export function formatPromptContext(result, { tool = (verb) => `mcp__synapse__${
     lines.push(`- Fact ${result.neuron.id} (taught ${result.taught}): ${result.neuron.question} → ${result.answer}`)
   }
   const label = { next: 'Next step the last session left', idea: 'Idea, not decided', tip: 'Tip' }
-  for (const hint of result?.hints ?? []) lines.push(`- ${label[hint.kind] ?? hint.kind} (${hint.id}, ${hint.left}): ${hint.text}`)
+  for (const hint of result?.hints ?? []) lines.push(`- ${label[hint.kind] ?? hint.kind} (${hint.id}, ${hint.left}${hint.branch ? `, on branch ${hint.branch}` : ''}): ${hint.text}`)
   if (!lines.length) return ''
   const after = []
   if (result?.source === 'memory') after.push(`call ${tool('feedback')} on a fact you use`)

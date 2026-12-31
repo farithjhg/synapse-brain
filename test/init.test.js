@@ -468,7 +468,7 @@ test('init --dashboard-at-login: a login item for each system that runs synapse 
   assert.match(text, /<string>\/opt\/homebrew\/bin\/npx<\/string>\n {4}<string>-y<\/string>\n {4}<string>synapse-brain<\/string>\n {4}<string>serve<\/string>/)
   assert.match(text, /<key>PATH<\/key><string>\/opt\/homebrew\/bin:\/usr\/bin:\/bin<\/string>/)
   assert.ok(calls.includes(`launchctl bootstrap gui/501 ${plist}`))
-  assert.match(formatInit(added), /started at every login\. To stop that: launchctl bootout gui\/501/)
+  assert.match(formatInit(added), /Started at every login\. To stop that: launchctl bootout gui\/501/)
   assert.equal(loginOf(runInit(options(mac, 'darwin'))).status, 'unchanged')
 
   const linux = fakeHome()
@@ -534,4 +534,14 @@ test('init refreshes a login item an earlier init wrote, without --dashboard-at-
   assert.equal(resultOf(plain, 'dashboard-login'), undefined)
   assert.equal(resultOf(plain, 'doctor-timer'), undefined)
   assert.equal(existsSync(join(empty, 'Library', 'LaunchAgents')), false)
+})
+
+test('init ends with the memory map and the command that opens it', () => {
+  const text = formatInit({ server: { command: 'npx', args: ['-y', 'synapse-brain'] }, results: [{ id: 'cursor', name: 'Cursor', status: 'added' }] })
+  const lines = text.trimEnd().split('\n')
+  const at = lines.findIndex((line) => line === 'See what your agents remember:  npx synapse-brain open')
+  assert.ok(at > 0, 'the map has its own line')
+  assert.equal(lines[at - 1], '', 'set apart from the setup lines')
+  assert.ok(lines.slice(at).every((line) => line.startsWith('See what') || line.startsWith('  ')), 'and nothing else comes after it')
+  assert.match(text, /what waits for your review/)
 })
