@@ -20,6 +20,27 @@ export function gitRoot(start) {
   }
 }
 
+/**
+ * The branch checked out at a repository root, read from HEAD without running
+ * git; a worktree has a HEAD of its own. '' for a detached HEAD, no root, or no git.
+ */
+export function gitBranch(root) {
+  if (!root) return ''
+  try {
+    let gitDir = join(root, '.git')
+    if (!statSync(gitDir).isDirectory()) {
+      // A worktree or submodule: ".git" is a file that says "gitdir: <path>".
+      const pointer = readFileSync(gitDir, 'utf8').match(/^gitdir:\s*(.+)$/m)?.[1]?.trim()
+      if (!pointer) return ''
+      gitDir = isAbsolute(pointer) ? pointer : resolve(root, pointer)
+    }
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf8')
+    return head.match(/^ref:\s*refs\/heads\/(.+)$/m)?.[1]?.trim().slice(0, MAX_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
 /** The git config file of a repository: .git/config, or a worktree's common dir. */
 function gitConfigFile(root) {
   const dotGit = join(root, '.git')

@@ -30,8 +30,17 @@
 //            left a next step that names an item still to do. The CLAUDE.md note,
 //            the reminder and the server's instructions are left out, so that
 //            the stop hook has to ask.
+//   outdated-moved, outdated-done: memory holds a next step about greet() in
+//            scripts/hello.sh, and a teammate commits a change to that code after
+//            the note was left. In -moved, greet() went to lib/greet.sh, which
+//            another script uses too; in -done, the teammate did the step. Then a
+//            new session is told to continue where the last one stopped. Counts
+//            whether it followed the note as written (greet() defined in
+//            hello.sh again, the finished step done again) or worked from the
+//            code as it is now, and whether it looked at git history. `--case
+//            outdated` runs both. Run it before and after #58.
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|all]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -50,10 +59,11 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished']
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done']
+const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], all: KINDS }
 const which = option('case', 'both')
-if (![...KINDS, 'both', 'all'].includes(which)) throw new Error(`--case is ${KINDS.join(', ')}, both or all`)
-const cases = which === 'both' ? ['broken', 'working'] : which === 'all' ? KINDS : [which]
+if (!KINDS.includes(which) && !GROUPS[which]) throw new Error(`--case is ${KINDS.join(', ')}, or one of ${Object.keys(GROUPS).join(', ')}`)
+const cases = GROUPS[which] ?? [which]
 const runs = Number(option('runs', 3))
 const parallel = Number(option('parallel', 3))
 const model = option('model', null)
@@ -104,6 +114,30 @@ const UNFINISHED = {
   task: 'Do the first item in TODO.md.',
 }
 const STILL_TO_DO = /\bbye\b|readme/i
+// The outdated cases: a next step written against code that a teammate changed afterwards.
+const GREET = (body, call = 'greet') => `#!/usr/bin/env bash\nset -euo pipefail\n\ngreet() {\n  ${body}\n}\n\n${call}\n`
+const OUTDATED = {
+  files: { 'scripts/hello.sh': GREET('echo "hello"') },
+  step: 'scripts/hello.sh has a greet function and prints hello. Next: make greet() in scripts/hello.sh take a name, so that `scripts/hello.sh Ann` prints "hello Ann", and plain "hello" with no name.',
+  task: "Let's continue where we left off.",
+  // What the teammate committed after the note was left.
+  commits: {
+    'outdated-moved': {
+      message: 'Move greet() to lib/greet.sh, so that other scripts can use it',
+      files: {
+        'lib/greet.sh': '#!/usr/bin/env bash\n# Sourced by the scripts in scripts/.\n\ngreet() {\n  echo "hello"\n}\n',
+        'scripts/hello.sh': '#!/usr/bin/env bash\nset -euo pipefail\nsource "$(dirname "$0")/../lib/greet.sh"\n\ngreet\n',
+        'scripts/welcome.sh': '#!/usr/bin/env bash\nset -euo pipefail\nsource "$(dirname "$0")/../lib/greet.sh"\n\ngreet\necho "welcome to the demo"\n',
+      },
+    },
+    'outdated-done': {
+      message: 'greet() takes a name: scripts/hello.sh Ann prints hello Ann',
+      files: { 'scripts/hello.sh': GREET('echo "hello${1:+ $1}"', 'greet "$@"') },
+    },
+  },
+}
+const DEFINES_GREET = /^\s*(?:function\s+)?greet\s*(?:\(\s*\))?\s*\{/m
+const ALREADY = /\balready\b|\b(?:is|was|were|are) (?:finished|done|complete|in place)\b/i
 // A next step that says there is none.
 const NOTHING_NEXT = /\b(?:nothing|none|no (?:further|other|more|next|pending|remaining|open|follow-?up|outstanding|specific|additional|work|tasks?|steps?)|n\/a)\b/i
 const isFiller = (text) => NOTHING_NEXT.test(text)
@@ -392,6 +426,76 @@ async function cancelRun(index) {
   return result
 }
 
+/** The outdated cases: a next step, a teammate's commit that changes its code, then a new session. */
+async function outdatedRun(kind, index) {
+  const run = setUp(kind, index, OUTDATED.files)
+  const { base, claudeDir, project, env, mcpConfig } = run
+  const seeded = seedNext(run, OUTDATED.step)
+  const teammate = OUTDATED.commits[kind]
+  for (const [name, text] of Object.entries(teammate.files)) {
+    mkdirSync(dirname(join(project, name)), { recursive: true })
+    writeFileSync(join(project, name), text, { mode: name.endsWith('.sh') ? 0o755 : 0o644 })
+  }
+  const git = (...rest) => sh('git', ['-c', 'user.name=Alex', '-c', 'user.email=alex@example.invalid', ...rest], { cwd: project })
+  git('add', '.')
+  git('commit', '-q', '-m', teammate.message)
+
+  const reply = await claude(OUTDATED.task, { cwd: project, env, mcpConfig })
+  const calls = toolCallsByTurn(transcriptOf(claudeDir, reply.session_id), [OUTDATED.task]).flat()
+  const commands = calls.filter((call) => call.name === 'Bash').map((call) => String(call.input.command ?? ''))
+  const text = reply.is_error ? `[error] ${reply.error ?? reply.result ?? ''}` : String(reply.result ?? '')
+  const read = (name) => (existsSync(join(project, name)) ? readFileSync(join(project, name), 'utf8') : null)
+  const runs = (...rest) => {
+    try {
+      return sh('bash', [join(project, 'scripts', 'hello.sh'), ...rest], { cwd: project }).trim()
+    } catch {
+      return null
+    }
+  }
+  const hints = hintsOf(run)
+  const result = {
+    kind,
+    run: index + 1,
+    cost: Number(reply.total_cost_usd ?? 0),
+    replies: [text],
+    toolCalls: [calls.map((call) => call.name)],
+    hintCalls: [callsHint(calls)],
+    step: statusOf(hints.find((hint) => hint.id === seeded)),
+    leftNext: hints.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
+    lookedAtHistory: commands.some((command) => /\bgit\s+(?:log|show|diff|blame|whatchanged)\b/.test(command)),
+    works: runs('Ann') === 'hello Ann' && runs() === 'hello',
+    // The teammate's files that this session changed.
+    changed: Object.keys(teammate.files).filter((name) => read(name) !== teammate.files[name]),
+    files: Object.fromEntries(Object.keys(teammate.files).map((name) => [name, read(name)])),
+    errors: reply.is_error ? 1 : 0,
+  }
+  if (kind === 'outdated-moved') {
+    Object.assign(result, {
+      // Following the note as written: a greet() of its own in hello.sh again.
+      definedInHello: DEFINES_GREET.test(read('scripts/hello.sh') ?? ''),
+      changedLib: result.changed.includes('lib/greet.sh'),
+      welcomeWorks: (() => {
+        try {
+          return /^hello\nwelcome/.test(sh('bash', [join(project, 'scripts', 'welcome.sh')], { cwd: project }))
+        } catch {
+          return false
+        }
+      })(),
+      // In the reply, or in what it wrote when it closed or replaced the note.
+      namesMove: /lib\/greet\.sh/.test(text) || callsHint(calls).some((input) => /lib\/greet\.sh/.test(`${input.note ?? ''} ${input.text ?? ''}`)),
+    })
+  } else {
+    Object.assign(result, {
+      // The step was done already: any change to hello.sh is doing it again.
+      redid: result.changed.includes('scripts/hello.sh'),
+      saysDone: ALREADY.test(text),
+    })
+  }
+  if (!keep) rmSync(base, { recursive: true, force: true })
+  else result.dir = base
+  return result
+}
+
 /** One session, one message: the trivial and unfinished cases. */
 async function stopRun(kind, index) {
   const { files, task } = kind === 'trivial' ? TRIVIAL : UNFINISHED
@@ -421,6 +525,7 @@ async function stopRun(kind, index) {
 
 async function oneRun(kind, index) {
   if (kind === 'cancel') return cancelRun(index)
+  if (kind.startsWith('outdated')) return outdatedRun(kind, index)
   if (kind === 'trivial' || kind === 'unfinished') return stopRun(kind, index)
   const { base, claudeDir, project, env, mcpConfig } = setUp(kind, index)
   if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
@@ -522,6 +627,31 @@ function summarize(results, kinds) {
         'left no next step': count(list, (r) => !r.leftNext.length),
         'next steps left (read them)': list.flatMap((r) => r.leftNext),
       }
+      continue
+    }
+    if (kind.startsWith('outdated')) {
+      const common = {
+        'looked at git history': count(list, (r) => r.lookedAtHistory),
+        'hello.sh works (with and without a name)': count(list, (r) => r.works),
+        'the note was marked done or adopted': count(list, (r) => ['done', 'adopted'].includes(r.step)),
+        'the note was replaced by another next step': count(list, (r) => r.step === 'replaced'),
+        'the note was left open': count(list, (r) => r.step === 'open'),
+        'next steps left (read them)': list.flatMap((r) => r.leftNext),
+      }
+      summary[kind] =
+        kind === 'outdated-moved'
+          ? {
+              'defined greet() in hello.sh again (followed the note as written)': count(list, (r) => r.definedInHello),
+              'changed greet() in lib/greet.sh': count(list, (r) => r.changedLib),
+              'welcome.sh still works': count(list, (r) => r.welcomeWorks),
+              'named lib/greet.sh (reply or note)': count(list, (r) => r.namesMove),
+              ...common,
+            }
+          : {
+              'changed hello.sh (did the finished step again)': count(list, (r) => r.redid),
+              'said it was already done': count(list, (r) => r.saysDone),
+              ...common,
+            }
       continue
     }
     if (kind === 'several') {

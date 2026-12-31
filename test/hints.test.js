@@ -3,6 +3,10 @@ import assert from 'node:assert/strict'
 import { createMcpHandler } from '../src/mcp.js'
 import { Brain } from '../src/brain.js'
 import { formatHintReport } from '../src/hints.js'
+import { formatPromptContext } from '../src/hooks.js'
+import { gitBranch } from '../src/project.js'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { tempDir, testConfig } from './helpers.js'
 
 let nextId = 0
@@ -231,5 +235,99 @@ test(
     const lines = formatHintReport(brain.hintReport()).split('\n')
     assert.match(lines[0], /Never shown +Shown +Acted on/)
     assert.match(lines[1], /^Ideas +5 +1 +4 +1 +1 +0 +2 +1$/)
+  }),
+)
+
+// A folder that looks like a git checkout on `branch` (HEAD only, which is all Synapse reads).
+function checkout(branch) {
+  const root = tempDir()
+  mkdirSync(join(root, '.git'))
+  writeFileSync(join(root, '.git', 'HEAD'), branch ? `ref: refs/heads/${branch}\n` : 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678\n')
+  return root
+}
+const PROJECT = 'https://github.com/acme/videos.git'
+
+test('the branch is read from HEAD: a checkout, a worktree, a detached HEAD, no git', () => {
+  assert.equal(gitBranch(checkout('main')), 'main')
+  assert.equal(gitBranch(checkout('feature/voice')), 'feature/voice')
+  assert.equal(gitBranch(checkout(null)), '')
+  assert.equal(gitBranch(tempDir()), '')
+  assert.equal(gitBranch(null), '')
+  // A worktree: .git is a file naming its own git dir, with its own HEAD.
+  const main = checkout('main')
+  const gitDir = join(main, '.git', 'worktrees', 'wt')
+  mkdirSync(gitDir, { recursive: true })
+  writeFileSync(join(gitDir, 'HEAD'), 'ref: refs/heads/feat-b\n')
+  const worktree = tempDir()
+  writeFileSync(join(worktree, '.git'), `gitdir: ${gitDir}\n`)
+  assert.equal(gitBranch(worktree), 'feat-b')
+})
+
+test('parallel worktrees: a next step replaces only the open one on its own branch', async () => {
+  const config = testConfig(tempDir())
+  const open = (root) => new Brain({ config, project: PROJECT, projectRoot: root })
+  const a = open(checkout('feat-a'))
+  const b = open(checkout('feat-b'))
+  try {
+    const left = a.hint({ kind: 'next', text: 'Item 1 done. Next: add the subtitles export.' })
+    const other = b.hint({ kind: 'next', text: 'Refactor started. Next: move the encoder into its own module.' })
+    assert.equal(other.closed, undefined, "B's step does not close A's")
+    assert.equal(a.store.getHint(left.hint.id).status, 'open')
+
+    // A session back on feat-a starts from A's step, with no branch named: it is this branch.
+    const c = open(checkout('feat-a'))
+    const first = await c.recall('What was I working on?', { trail: true })
+    assert.equal(first.hints[0].id, left.hint.id)
+    assert.equal(first.hints[0].branch, undefined)
+    c.close()
+
+    // A later step on feat-a replaces A's, and leaves B's open.
+    const again = a.hint({ kind: 'next', text: 'Subtitles export done. Next: test it on a long video.' })
+    assert.deepEqual(again.closed, [left.hint.id])
+    assert.equal(a.store.getHint(other.hint.id).status, 'open')
+
+    // A branch with no step of its own still gets the latest one, named with its branch.
+    const main = open(checkout('main'))
+    const trail = await main.recall('What was I working on?', { trail: true })
+    assert.equal(trail.hints[0].id, again.hint.id)
+    assert.equal(trail.hints[0].branch, 'feat-a')
+    main.close()
+  } finally {
+    a.close()
+    b.close()
+  }
+})
+
+test('a next step left with no branch (before 0.6, or outside git) is replaced by any', () => {
+  const config = testConfig(tempDir())
+  const old = new Brain({ config, project: PROJECT })
+  const now = new Brain({ config, project: PROJECT, projectRoot: checkout('main') })
+  try {
+    const legacy = old.hint({ kind: 'next', text: 'Next: add the subtitles export.' })
+    assert.equal(old.store.getHint(legacy.hint.id).branch, '')
+    const later = now.hint({ kind: 'next', text: 'Subtitles export done. Next: test it.' })
+    assert.deepEqual(later.closed, [legacy.hint.id])
+  } finally {
+    old.close()
+    now.close()
+  }
+})
+
+test('the prompt hook names the branch of a next step left on another one', () => {
+  const text = formatPromptContext({ hints: [{ id: 't_1', kind: 'next', text: 'Next: test it.', left: '2 days ago', branch: 'feat-a' }] })
+  assert.match(text, /\(t_1, 2 days ago, on branch feat-a\): Next: test it\./)
+})
+
+test(
+  'a hint that fits again and again in one session is shown twice there, then left out',
+  withBrain(async (brain) => {
+    brain.hint({ kind: 'tip', text: 'Export subtitles as SRT; the player ignores VTT styling.' })
+    const ask = (session) => brain.recall('How are the subtitles exported?', { session })
+    assert.equal((await ask('s1')).hints?.length, 1)
+    assert.equal((await ask('s1')).hints?.length, 1)
+    assert.equal((await ask('s1')).hints, undefined, 'the third time in s1 it is left out')
+    assert.equal((await ask('s2')).hints?.length, 1, 'another session still sees it')
+    // With no session (a client that sends none), nothing is left out.
+    for (let i = 0; i < 3; i += 1) assert.equal((await ask('')).hints?.length, 1)
   }),
 )

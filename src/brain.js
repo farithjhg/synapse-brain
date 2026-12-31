@@ -34,7 +34,7 @@ import {
 import { DEFAULTS as CONFIG_DEFAULTS, loadConfig, resolveApiKey } from './config.js'
 import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, writeConfigFile } from './settings-store.js'
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
-import { projectLabel, resolveProject } from './project.js'
+import { gitBranch, projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
 import { findSuperseded } from './supersede.js'
 import { addHint, hintReport, hintsForRecall, listHints, resolveHint } from './hints.js'
@@ -348,6 +348,8 @@ export class Brain {
     // recorded: a rule written there would be lost with it. Each other folder
     // counts the runs seen there, so the one used most is the one written to.
     this.temporaryRoots = options.temporaryRoots ?? temporaryRoots()
+    // The folder this process works in, temporary or not: hints keep the branch checked out there.
+    this.projectRoot = this.project && options.projectRoot ? options.projectRoot : null
     if (this.project && options.projectRoot && !isTemporaryFolder(options.projectRoot, this.temporaryRoots)) {
       try {
         const roots = this._projectRoots(this.project)
@@ -698,7 +700,7 @@ export class Brain {
     const result = await this._recall(queryInput, options)
     try {
       const scope = this._projectOf(options) ?? ''
-      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, session: clean(options.session ?? '', 64), client: clean(options.client ?? '', 120), ago }))
+      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, session: clean(options.session ?? '', 64), client: clean(options.client ?? '', 120), branch: this._branchOf(scope), ago }))
     } catch (error) {
       console.error(`[synapse] could not add hints: ${error.message}`)
     }
@@ -713,11 +715,17 @@ export class Brain {
     const action = String(input.action ?? 'add')
     const scope = input.scope === 'global' ? '' : (this._projectOf(input) ?? '')
     if (action === 'add' && input.scope === 'project' && !scope) throw new Error(NO_PROJECT_SCOPE)
-    if (action === 'add') return addHint(this, input, { ago, scope })
-    if (action === 'list') return listHints(this, input, { ago, scope })
+    const branch = this._branchOf(scope)
+    if (action === 'add') return addHint(this, input, { ago, scope, branch })
+    if (action === 'list') return listHints(this, input, { ago, scope, branch })
     // The project's hints and the global ones: a global scope doesn't widen it.
     if (action === 'resolve') return resolveHint(this, input, { ago, scope: this._projectOf(input) ?? '' })
     throw new Error('hint action must be add, list or resolve')
+  }
+
+  /** The branch checked out where this process works, for its own project only; '' otherwise. */
+  _branchOf(scope) {
+    return scope && scope === this.project ? gitBranch(this.projectRoot) : ''
   }
 
   /** What became of the hints recall carried, per kind (see hints.js). */

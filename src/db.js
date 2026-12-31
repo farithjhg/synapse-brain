@@ -77,7 +77,8 @@ CREATE TABLE IF NOT EXISTS hints (
   note       TEXT NOT NULL DEFAULT '',
   shown      INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
-  updated_at INTEGER NOT NULL
+  updated_at INTEGER NOT NULL,
+  branch     TEXT NOT NULL DEFAULT ''
 );
 
 CREATE INDEX IF NOT EXISTS idx_hints_scope ON hints(scope, status);
@@ -93,6 +94,7 @@ CREATE TABLE IF NOT EXISTS hint_shows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_hint_shows_hint ON hint_shows(hint_id);
+CREATE INDEX IF NOT EXISTS idx_hint_shows_session ON hint_shows(session);
 
 -- Context graph: entities named in facts, and which facts mention them.
 CREATE TABLE IF NOT EXISTS entities (
@@ -302,6 +304,7 @@ function mapHint(row) {
     status: row.status,
     note: row.note ?? '',
     shown: row.shown ?? 0,
+    branch: row.branch ?? '',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   }
@@ -391,14 +394,15 @@ export class Store {
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
       `),
       insertHint: this.db.prepare(`
-        INSERT INTO hints (id, kind, text, scope, about, status, note, shown, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)
+        INSERT INTO hints (id, kind, text, scope, about, status, note, shown, created_at, updated_at, branch)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       `),
       getHint: this.db.prepare('SELECT * FROM hints WHERE id = ?'),
       hintsIn: this.db.prepare('SELECT * FROM hints WHERE scope IN (?, ?) ORDER BY created_at DESC LIMIT ?'),
       setHintStatus: this.db.prepare('UPDATE hints SET status = ?, note = ?, updated_at = ? WHERE id = ?'),
       hintShown: this.db.prepare('UPDATE hints SET shown = shown + 1 WHERE id = ?'),
       addHintShow: this.db.prepare('INSERT INTO hint_shows (hint_id, session, client, shown_at) VALUES (?, ?, ?, ?)'),
+      showsInSession: this.db.prepare('SELECT hint_id, COUNT(*) AS n FROM hint_shows WHERE session = ? GROUP BY hint_id'),
       hintUse: this.db.prepare(`
         SELECT h.kind, h.status, h.shown,
           (SELECT COUNT(DISTINCT s.session) FROM hint_shows s WHERE s.hint_id = h.id AND s.session <> '') AS sessions
@@ -466,6 +470,9 @@ export class Store {
     // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
     const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
     if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
+    // The branch a hint was left on (0.6); earlier hints stay ''.
+    const hintColumns = new Set(this.db.prepare('PRAGMA table_info(hints)').all().map((column) => column.name))
+    if (!hintColumns.has('branch')) this.db.exec("ALTER TABLE hints ADD COLUMN branch TEXT NOT NULL DEFAULT ''")
     // A next step that a later one replaced was closed as 'done', like a
     // finished one. Checked at every start: an older Synapse on the same file
     // still writes it that way. Read first, so a start takes no write lock.
@@ -695,7 +702,7 @@ export class Store {
   }
 
   addHint(hint) {
-    this.statements.insertHint.run(hint.id, hint.kind, hint.text, hint.scope ?? '', hint.about ?? null, hint.status ?? 'open', hint.note ?? '', hint.createdAt, hint.updatedAt ?? hint.createdAt)
+    this.statements.insertHint.run(hint.id, hint.kind, hint.text, hint.scope ?? '', hint.about ?? null, hint.status ?? 'open', hint.note ?? '', hint.createdAt, hint.updatedAt ?? hint.createdAt, hint.branch ?? '')
     return hint
   }
 
@@ -720,6 +727,12 @@ export class Store {
         this.statements.addHintShow.run(id, session, client, now)
       }
     })
+  }
+
+  /** How often each hint was shown in one session: Map of hint id to count. */
+  showsInSession(session) {
+    if (!session) return new Map()
+    return new Map(this.statements.showsInSession.all(session).map((row) => [row.hint_id, row.n]))
   }
 
   /** Every hint of the whole memory, without its text: kind, status, times shown and in how many known sessions. */
