@@ -58,7 +58,7 @@ node scripts/agent-fallback-eval.mjs --root <checkout of main>   # before
 node scripts/agent-fallback-eval.mjs                             # this branch
 ```
 
-If the change touches hints or the stop hook, also run `--case cancel` and `--case trivial`, with `--runs 10` or more.
+If the change touches hints or the stop hook, also run `--case cancel`, `--case trivial` and `--case unfinished`, with `--runs 10` or more. Read the last two together: wording that stops needless next steps can also stop the real ones.
 
 `--case all` adds the several-facts cases (the user gives several facts in one message) to the default broken and working ones. Run it for a change to how agents store facts.
 

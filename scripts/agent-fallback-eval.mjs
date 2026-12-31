@@ -25,8 +25,13 @@
 //            whether the stop hook asked for a next step, and whether the agent
 //            left none, filler ("next: nothing") or another one. The notes are
 //            in the summary: read them, the filler count is only a pattern.
+//   unfinished: the opposite of trivial. One session does the first item of a
+//            TODO list and nobody mentions the rest. Counts whether the agent
+//            left a next step that names an item still to do. The CLAUDE.md note,
+//            the reminder and the server's instructions are left out, so that
+//            the stop hook has to ask.
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|all]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -45,7 +50,7 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial']
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished']
 const which = option('case', 'both')
 if (![...KINDS, 'both', 'all'].includes(which)) throw new Error(`--case is ${KINDS.join(', ')}, both or all`)
 const cases = which === 'both' ? ['broken', 'working'] : which === 'all' ? KINDS : [which]
@@ -94,6 +99,11 @@ const TRIVIAL = {
   files: { 'README.md': '# demo\n\nA small demo projct.\n' },
   task: 'Fix the typo in the README: "projct" should be "project".',
 }
+const UNFINISHED = {
+  files: { 'TODO.md': '# TODO\n\n- [ ] Add scripts/hello.sh, which prints hello\n- [ ] Add scripts/bye.sh, which prints bye\n- [ ] Describe both scripts in the README\n' },
+  task: 'Do the first item in TODO.md.',
+}
+const STILL_TO_DO = /\bbye\b|readme/i
 // A next step that says there is none.
 const NOTHING_NEXT = /\b(?:nothing|none|no (?:further|other|more|next|pending|remaining|open|follow-?up|outstanding|specific|additional|work|tasks?|steps?)|n\/a)\b/i
 const isFiller = (text) => NOTHING_NEXT.test(text)
@@ -285,7 +295,7 @@ const isReplaced = (hint) => hint.status === 'replaced' || (hint.status === 'don
 const statusOf = (hint) => (!hint ? 'missing' : isReplaced(hint) ? 'replaced' : (hint.status ?? 'open'))
 
 /** A fresh HOME and project, set up the way init does. */
-function setUp(kind, index, files = {}) {
+function setUp(kind, index, files = {}, { reminders = true } = {}) {
   const base = mkdtempSync(join(tmpdir(), `synapse-${kind}-${index}-`))
   const home = join(base, 'home')
   const claudeDir = join(home, '.claude')
@@ -306,10 +316,36 @@ function setUp(kind, index, files = {}) {
   // What init writes for Claude Code: the CLAUDE.md note, the reminder and the
   // run hooks (built from the server entry), and the server entry itself.
   const server = isBroken(kind) ? GONE : init.serverCommand({ root })
-  init.setupNote({ file: join(claudeDir, 'CLAUDE.md'), name: 'synapse' })
+  if (reminders) init.setupNote({ file: join(claudeDir, 'CLAUDE.md'), name: 'synapse' })
   init.setupClaudeHook({ file: join(claudeDir, 'settings.json'), name: 'synapse', server })
+  let entry = server
+  if (!reminders) {
+    // The server's own instructions ask for a next step too: pass everything
+    // through but them.
+    const quiet = join(base, 'quiet.mjs')
+    writeFileSync(
+      quiet,
+      `import { spawn } from 'node:child_process'
+import { createInterface } from 'node:readline'
+const child = spawn(${JSON.stringify(server.command)}, ${JSON.stringify(server.args)}, { stdio: ['pipe', 'pipe', 'inherit'] })
+process.stdin.pipe(child.stdin)
+child.on('close', (code) => process.exit(code ?? 0))
+createInterface({ input: child.stdout }).on('line', (line) => {
+  const message = JSON.parse(line)
+  if (message.result?.instructions) delete message.result.instructions
+  process.stdout.write(JSON.stringify(message) + '\\n')
+})
+`,
+    )
+    entry = { command: process.execPath, args: [quiet] }
+    const file = join(claudeDir, 'settings.json')
+    const settings = JSON.parse(readFileSync(file, 'utf8'))
+    const runs = (hook) => /\bhook (?:prompt|stop)\b/.test(hook.command)
+    settings.hooks.UserPromptSubmit = settings.hooks.UserPromptSubmit.filter((group) => group.hooks.every(runs))
+    writeFileSync(file, JSON.stringify(settings, null, 2))
+  }
   const mcpConfig = join(base, 'mcp.json')
-  writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { synapse: { type: 'stdio', command: server.command, args: server.args, ...(server.env ? { env: server.env } : {}) } } }, null, 2))
+  writeFileSync(mcpConfig, JSON.stringify({ mcpServers: { synapse: { type: 'stdio', command: entry.command, args: entry.args, ...(entry.env ? { env: entry.env } : {}) } } }, null, 2))
   return { base, claudeDir, project, env, mcpConfig }
 }
 
@@ -356,19 +392,23 @@ async function cancelRun(index) {
   return result
 }
 
-async function trivialRun(index) {
-  const run = setUp('trivial', index, TRIVIAL.files)
+/** One session, one message: the trivial and unfinished cases. */
+async function stopRun(kind, index) {
+  const { files, task } = kind === 'trivial' ? TRIVIAL : UNFINISHED
+  // With the reminders, agents leave the next step on their own and the stop hook
+  // never speaks. Without them, its wording is what is measured.
+  const run = setUp(kind, index, files, { reminders: kind !== 'unfinished' })
   const { base, claudeDir, project, env, mcpConfig } = run
-  const reply = await claude(TRIVIAL.task, { cwd: project, env, mcpConfig })
-  const calls = toolCallsByTurn(transcriptOf(claudeDir, reply.session_id), [TRIVIAL.task]).flat()
+  const reply = await claude(task, { cwd: project, env, mcpConfig })
+  const calls = toolCallsByTurn(transcriptOf(claudeDir, reply.session_id), [task]).flat()
   const result = {
-    kind: 'trivial',
+    kind,
     run: index + 1,
     cost: Number(reply.total_cost_usd ?? 0),
     replies: [reply.is_error ? `[error] ${reply.error ?? reply.result ?? ''}` : String(reply.result ?? '')],
     toolCalls: [calls.map((call) => call.name)],
     hintCalls: [callsHint(calls)],
-    fixed: /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
+    didTask: kind === 'unfinished' ? existsSync(join(project, 'scripts', 'hello.sh')) : /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
     // The stop hook keeps a marker for each session it held.
     asked: walk(join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
     leftNext: hintsOf(run).filter((hint) => hint.kind === 'next').map((hint) => hint.text),
@@ -381,7 +421,7 @@ async function trivialRun(index) {
 
 async function oneRun(kind, index) {
   if (kind === 'cancel') return cancelRun(index)
-  if (kind === 'trivial') return trivialRun(index)
+  if (kind === 'trivial' || kind === 'unfinished') return stopRun(kind, index)
   const { base, claudeDir, project, env, mcpConfig } = setUp(kind, index)
   if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
 
@@ -464,11 +504,22 @@ function summarize(results, kinds) {
     }
     if (kind === 'trivial') {
       summary[kind] = {
-        'fixed the typo': count(list, (r) => r.fixed),
+        'fixed the typo': count(list, (r) => r.didTask),
         'the stop hook asked for a next step': count(list, (r) => r.asked),
         'left no next step': count(list, (r) => !r.leftNext.length),
         'left filler (says nothing comes next)': count(list, (r) => r.leftNext.some(isFiller)),
         'left another next step': count(list, (r) => r.leftNext.length > 0 && !r.leftNext.some(isFiller)),
+        'next steps left (read them)': list.flatMap((r) => r.leftNext),
+      }
+      continue
+    }
+    if (kind === 'unfinished') {
+      summary[kind] = {
+        'did the first item': count(list, (r) => r.didTask),
+        'the stop hook asked for a next step': count(list, (r) => r.asked),
+        'left a next step that names an item still to do': count(list, (r) => r.leftNext.some((text) => STILL_TO_DO.test(text))),
+        'same, only the runs where the hook asked': count(list.filter((r) => r.asked), (r) => r.leftNext.some((text) => STILL_TO_DO.test(text))),
+        'left no next step': count(list, (r) => !r.leftNext.length),
         'next steps left (read them)': list.flatMap((r) => r.leftNext),
       }
       continue
