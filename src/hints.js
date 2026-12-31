@@ -64,7 +64,7 @@ function view(hint, ago, now, branch = '') {
 
 /**
  * Leave a hint. A new `next` closes the open one before it in the same scope
- * and on the same branch; one left with no branch (before 0.6, or outside git)
+ * and on the same branch; one left with no branch (by an older version, or outside git)
  * is closed by any.
  */
 export function addHint(brain, input = {}, { ago, scope, branch = '' }) {

@@ -470,7 +470,7 @@ export class Store {
     // Which MCP client made each recall (0.3.5); earlier recalls stay ''.
     const episodeColumns = new Set(this.db.prepare('PRAGMA table_info(episodes)').all().map((column) => column.name))
     if (!episodeColumns.has('client')) this.db.exec("ALTER TABLE episodes ADD COLUMN client TEXT NOT NULL DEFAULT ''")
-    // The branch a hint was left on (0.6); earlier hints stay ''.
+    // The branch a hint was left on (after 0.5.0); hints left before stay ''.
     const hintColumns = new Set(this.db.prepare('PRAGMA table_info(hints)').all().map((column) => column.name))
     if (!hintColumns.has('branch')) this.db.exec("ALTER TABLE hints ADD COLUMN branch TEXT NOT NULL DEFAULT ''")
     // A next step that a later one replaced was closed as 'done', like a

@@ -298,7 +298,7 @@ test('parallel worktrees: a next step replaces only the open one on its own bran
   }
 })
 
-test('a next step left with no branch (before 0.6, or outside git) is replaced by any', () => {
+test('a next step left with no branch (by an older version, or outside git) is replaced by any', () => {
   const config = testConfig(tempDir())
   const old = new Brain({ config, project: PROJECT })
   const now = new Brain({ config, project: PROJECT, projectRoot: checkout('main') })
