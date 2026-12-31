@@ -69,6 +69,9 @@ test('stop hook: asks once for a next step after files changed with no hint sinc
   assert.equal(asked.decision, 'block')
   assert.match(asked.reason, /kind next/)
   assert.match(asked.reason, /user's language/)
+  // Left to do in the project, not only in the user's message; an uncommitted edit alone is not a next step.
+  assert.match(asked.reason, /left in the project, beyond what the user asked for/)
+  assert.match(asked.reason, /isn't committed yet is not one by itself/)
   assert.equal(run([toolUse('Edit', { file_path: 'a' })], { stop_hook_active: true }), null, 'never twice in a row')
   assert.equal(run([toolUse('Write', { file_path: 'b' })]), null, 'at most once per 30 minutes in a session')
   assert.equal(run([toolUse('Write', { file_path: 'b' })], {}, Date.now() + 31 * 60_000).decision, 'block')

@@ -280,6 +280,6 @@ export function stopHook(input, { stateDir, readTranscript = (path) => readFileS
   if (state) writeFileSync(state, String(now))
   return {
     decision: 'block',
-    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If you learned something that will save the next agent time, also leave a tip. If nothing comes next, or the ${tool('hint')} tool is missing, just stop, without a word about it to the user.`,
+    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, look at what is left in the project, beyond what the user asked for this time (the rest of a list or plan, a part not finished or not tested). If anything is, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If nothing is, leave no next step: a change that isn't committed yet is not one by itself. If you learned something that will save the next agent time, leave a tip. With nothing to leave, or if the ${tool('hint')} tool is missing, just stop, without a word about it to the user.`,
   }
 }

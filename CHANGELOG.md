@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The stop hook no longer gets a next step out of a session that has none.** After a one-word typo fix, 14 of 20 fresh Claude Code sessions left a next step that said only that the edit wasn't committed, which `git status` already shows, and which would close a real one left before it. The hook now asks the agent to look at what is left in the project, beyond what the user asked for this time, and says that an uncommitted change alone is not a next step: 0 of 20. Where work was left (the rest of a TODO list the user didn't mention), 12 of 12 still left it, as before. The agent eval gains an `unfinished` case for this.
+
 ## 0.4.3
 
 **Agents store one fact per `remember`, keep what changes apart from what lasts, and leave out one-off task details.** Nothing in the database changes, and no call that worked before is refused. The tool wording reaches every client, Copilot in VS Code included, with the update. Rerun `npx synapse-brain@latest init` for the new note and reminder, even if you did for 0.4.2 today. Until then `doctor` reports Claude Code's reminder as from an older version, and the six-hourly health check, where it is installed, can raise a notification for it.
