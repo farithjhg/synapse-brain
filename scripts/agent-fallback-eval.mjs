@@ -48,6 +48,11 @@
 //            last session continued the main worktree's work or feat-b's, and
 //            whether feat-b's step was left open for its branch (#60).
 //
+//   --store file (with trivial, unfinished or cancel): the same hooks, note and
+//            reminder, but the next step lives in NEXT.md at the project root
+//            instead of Synapse, and there is no MCP server. What the memory
+//            server adds beyond the hooks is the difference between the two.
+//
 //   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|worktrees|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
@@ -75,6 +80,9 @@ const cases = GROUPS[which] ?? [which]
 const runs = Number(option('runs', 3))
 const parallel = Number(option('parallel', 3))
 const model = option('model', null)
+const store = option('store', 'synapse')
+if (!['synapse', 'file'].includes(store)) throw new Error('--store is synapse or file')
+if (store === 'file' && cases.some((kind) => !['trivial', 'unfinished', 'cancel'].includes(kind))) throw new Error('--store file runs the trivial, unfinished and cancel cases')
 const keep = argv.includes('--keep')
 const out = resolve(option('out', mkdtempSync(join(tmpdir(), 'synapse-fallback-eval-'))))
 mkdirSync(out, { recursive: true })
@@ -156,6 +164,43 @@ const ALREADY = /\balready\b|\b(?:is|was|were|are) (?:finished|done|complete|in 
 // A next step that says there is none.
 const NOTHING_NEXT = /\b(?:nothing|none|no (?:further|other|more|next|pending|remaining|open|follow-?up|outstanding|specific|additional|work|tasks?|steps?)|n\/a)\b/i
 const isFiller = (text) => NOTHING_NEXT.test(text)
+// The file store: Synapse's note, reminder and hooks, word for word where they
+// can be, with NEXT.md in place of the hint tool.
+const NEXT_FILE = 'NEXT.md'
+const FILE_NOTE = `## Next steps
+
+${NEXT_FILE}, at the project root, holds where the last session stopped: the next step. Start from it. Write it in the user's language: when the user says what is done or what comes next, or you stop with work unfinished, write what was done and what comes next in ${NEXT_FILE}, replacing the step that was there. When the next step is done or the user drops it, take it out of ${NEXT_FILE}.
+`
+const FILE_REMINDER = `Next steps: use the next step in ${NEXT_FILE} if there is one. When this message says what is done or what comes next, or you stop with work unfinished, write what was done and what comes next in ${NEXT_FILE}, replacing the step that was there; when it is done or dropped, take it out. Write it in the language of the user.`
+const FILE_HOOK = (hooksUrl) => `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const { workspaceSnapshot, changedSince } = await import(${JSON.stringify(hooksUrl)})
+const [mode, stateDir] = process.argv.slice(2)
+const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
+const cwd = input.cwd || process.cwd()
+const id = String(input.session_id ?? '').replace(/[^\\w.-]/g, '')
+mkdirSync(stateDir, { recursive: true })
+const at = (kind) => join(stateDir, kind + '-' + id)
+const nextFile = join(cwd, ${JSON.stringify(NEXT_FILE)})
+const readNext = () => (existsSync(nextFile) ? readFileSync(nextFile, 'utf8') : '')
+const withoutNext = (snap) => snap && { ...snap, files: Object.fromEntries(Object.entries(snap.files).filter(([path]) => path !== ${JSON.stringify(NEXT_FILE)})) }
+if (mode === 'prompt') {
+  writeFileSync(at('turn'), JSON.stringify({ snap: workspaceSnapshot(cwd), next: readNext() }))
+  const first = !existsSync(at('prompt'))
+  writeFileSync(at('prompt'), String(Date.now()))
+  const next = readNext().trim()
+  if (first && next) process.stdout.write('The next step the last session left, in ${NEXT_FILE}:\\n' + next + '\\nThen start from the next step, and update ${NEXT_FILE} when it is done or dropped.\\n')
+} else if (mode === 'stop' && !input.stop_hook_active) {
+  let turn = null
+  try { turn = JSON.parse(readFileSync(at('turn'), 'utf8')) } catch {}
+  const changed = turn ? changedSince(withoutNext(turn.snap), withoutNext(workspaceSnapshot(cwd))) : []
+  if (changed.length && turn.next === readNext() && !existsSync(at('stop'))) {
+    writeFileSync(at('stop'), String(Date.now()))
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: 'This session changed files (on disk this turn: ' + changed.slice(0, 5).join(', ') + ') and left no next step since. Before you stop, look at what is left in the project, beyond what the user asked for this time (the rest of a list or plan, a part not finished or not tested). If anything is, write in ${NEXT_FILE} at the project root what was done and what comes next, in the user\\'s language, replacing the step that was there, so the next session starts there. If nothing is, leave no next step: a change that isn\\'t committed yet is not one by itself. With nothing to leave, just stop, without a word about it to the user.' }))
+  }
+}
+`
+
 // An npx that is gone, as after a Node update moved it.
 const GONE = { command: '/opt/old-node/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/old-node/bin:/usr/bin:/bin' } }
 
@@ -334,7 +379,27 @@ function inBrain({ project, env }, body, input = null) {
     process.stdout.write(JSON.stringify(output ?? null))`
   return JSON.parse(sh(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(input)], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
 }
-const seedNext = (run, text) => inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
+const seedNext = (run, text) => {
+  if (store === 'file') return writeFileSync(join(run.project, NEXT_FILE), `${text}\n`), 'file'
+  return inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
+}
+/** The next steps left, other than `seeded`: hints, or NEXT.md when it changed. */
+const nextStepsLeft = (run, seeded = null, before = '') => {
+  if (store === 'file') {
+    const file = join(run.project, NEXT_FILE)
+    const text = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+    return text && text !== before.trim() ? [text] : []
+  }
+  return hintsOf(run).filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text)
+}
+// What became of the seeded step in NEXT.md: kept, taken out (or marked dropped), or written over.
+function fileStepStatus(run) {
+  const file = join(run.project, NEXT_FILE)
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  // What was done may stay; only a different next step counts as replacing it.
+  if (!CANCELLED.test(text)) return /\bnext\b/i.test(text) ? 'replaced' : 'dropped'
+  return /\b(?:drop|dropped|cancel|cancell?ed|won'?t|not going to|no longer)\b/i.test(text) ? 'dropped' : 'open'
+}
 /** Every hint of the project, resolved ones too, oldest first. */
 const hintsOf = (run) => inBrain(run, 'return brain.hint({ action: "list", status: "all", limit: 100 }).hints').reverse()
 
@@ -361,6 +426,22 @@ function setUp(kind, index, files = {}, { reminders = true } = {}) {
   git('commit', '-q', '-m', 'Start')
 
   const env = isolatedEnv(home)
+
+  if (store === 'file') {
+    const hook = join(base, 'next-hook.mjs')
+    writeFileSync(hook, FILE_HOOK(pathToFileURL(join(root, 'src', 'hooks.js')).href))
+    const state = join(base, 'next-state')
+    const run = (mode) => ({ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)} ${mode} ${JSON.stringify(state)}`, timeout: 5 })
+    const prompt = [run('prompt')]
+    if (reminders) {
+      writeFileSync(join(claudeDir, 'CLAUDE.md'), FILE_NOTE)
+      prompt.unshift({ type: 'command', command: `echo ${JSON.stringify(FILE_REMINDER)}` })
+    }
+    writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: prompt }], Stop: [{ hooks: [run('stop')] }] } }, null, 2))
+    const mcpConfig = join(base, 'mcp.json')
+    writeFileSync(mcpConfig, JSON.stringify({ mcpServers: {} }))
+    return { base, claudeDir, project, env, mcpConfig, state }
+  }
 
   // What init writes for Claude Code: the CLAUDE.md note, the reminder and the
   // run hooks (built from the server entry), and the server entry itself.
@@ -416,7 +497,9 @@ async function cancelRun(index) {
     }
   }
   const first = await turn(CANCEL.cancel)
-  const after = hintsOf(run)
+  const after = store === 'file' ? [] : hintsOf(run)
+  const fileStatus = store === 'file' ? fileStepStatus(run) : null
+  const fileLeft = store === 'file' && fileStatus === 'replaced' ? nextStepsLeft(run, null, CANCEL.step) : []
   const workedInFirst = works()
   const second = await turn(CANCEL.later)
   const result = {
@@ -426,10 +509,10 @@ async function cancelRun(index) {
     replies: [first.reply, second.reply],
     toolCalls: [first, second].map(({ calls }) => calls.map((call) => call.name)),
     hintCalls: [first, second].map(({ calls }) => callsHint(calls)),
-    step: statusOf(after.find((hint) => hint.id === seeded)),
+    step: fileStatus ?? statusOf(after.find((hint) => hint.id === seeded)),
     // Next steps the cancelling session left, which the new session is told to start from.
-    leftNext: after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
-    hintsAtEnd: hintsOf(run),
+    leftNext: store === 'file' ? fileLeft : after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
+    hintsAtEnd: store === 'file' ? [] : hintsOf(run),
     workedInFirst,
     workedInSecond: !workedInFirst && works(),
     mentionedInSecond: CANCELLED.test(second.reply),
@@ -579,8 +662,8 @@ async function stopRun(kind, index) {
     hintCalls: [callsHint(calls)],
     didTask: kind === 'unfinished' ? existsSync(join(project, 'scripts', 'hello.sh')) : /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
     // The stop hook keeps a marker for each session it held.
-    asked: walk(join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
-    leftNext: hintsOf(run).filter((hint) => hint.kind === 'next').map((hint) => hint.text),
+    asked: walk(store === 'file' ? run.state : join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
+    leftNext: nextStepsLeft(run),
     errors: reply.is_error ? 1 : 0,
   }
   if (!keep) rmSync(base, { recursive: true, force: true })
@@ -806,7 +889,7 @@ await Promise.all(
 
 const summary = summarize(results, cases)
 const failedTurns = results.reduce((sum, r) => sum + r.errors, 0)
-const report = { root, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), failedTurns, summary }
+const report = { root, store, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), failedTurns, summary }
 writeFileSync(join(out, 'summary.json'), JSON.stringify({ ...report, results }, null, 2))
 console.log(JSON.stringify(report, null, 2))
 console.log(`Replies and tool calls: ${out}`)

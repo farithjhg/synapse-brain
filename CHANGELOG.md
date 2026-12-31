@@ -17,6 +17,11 @@
   - second set: 6 of 10 and 3 of 10 before; 10 of 10 and 1 of 10 now. The one left counts who moved ("How many people moved to the new office?").
   - The rules: when two facts share only a person's name, only a move replaces something, and only where that person lives. Facts that share the thing itself ("deploys", "the staging app") can replace each other whatever moved. Two questions that each name something the other doesn't are about different things. "Which…" and "where…" count as asking the same. "ahora" now counts as a change word; it never matched.
   - On ABCD (keyword recall), false "may replace" alarms fell from 19 to 6 of 313 facts. Phase B moved from 68.5 to 69.3 flow top-1, 51.2 to 52.0 subflow top-1 and 68.4 to 68.0 top-3, and answered from memory 4.6% at 78.3% right before, 5.3% at 83.0% now. Phase A is unchanged.
+- **The agent eval can compare Synapse with a plain file.** `--store file` keeps the same hooks, note and reminder, but the next step lives in NEXT.md and there is no MCP server. This was asked for on Reddit. 10 fresh sessions per case, each setup:
+  - after a one-line fix, left no next step: 10/10 with the file, 10/10 with Synapse.
+  - with work unfinished, left a step naming what's left: 10/10 and 10/10.
+  - told the step is cancelled, dropped it, and the next session did its own task: 10/10 and 10/10.
+  - So for next steps the hooks do the work, not the server. The README now says so.
 - **The agent eval tests next steps the code has moved past** (part of [#59](https://github.com/farithjhg/synapse-brain/issues/59)). `--case outdated` leaves a next step about `greet()` in `scripts/hello.sh`, then has a teammate commit a change before the next session starts: in `outdated-moved` the function went to `lib/greet.sh`, which another script also uses; in `outdated-done` the teammate did the step. First numbers, 10 fresh Claude Code sessions each, with nothing telling them the code changed: every session looked at git history and worked from the code as it is (0 of 10 defined `greet()` in `hello.sh` again, 0 of 10 redid the finished step, 10 of 10 closed the note as done). So a "commits since this note" line ([#58](https://github.com/farithjhg/synapse-brain/issues/58)) has nothing to fix in this setup, and isn't built yet.
 
 ## 0.5.0
