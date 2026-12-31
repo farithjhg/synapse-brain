@@ -39,8 +39,16 @@
 //            hello.sh again, the finished step done again) or worked from the
 //            code as it is now, and whether it looked at git history. `--case
 //            outdated` runs both. Run it before and after #58.
+//   worktrees: two worktrees of one repository (it has a remote, so they share
+//            memory). Memory holds a next step from the main worktree: items 2
+//            and 3 of a TODO list are left. A session in the second worktree,
+//            on branch feat-b, does its own task and leaves the rest for next
+//            time. Then a session in the main worktree is told to continue.
+//            Counts whether the feat-b step closed the main one, whether the
+//            last session continued the main worktree's work or feat-b's, and
+//            whether feat-b's step was left open for its branch (#60).
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|all]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|worktrees|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -59,7 +67,7 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done']
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done', 'worktrees']
 const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], all: KINDS }
 const which = option('case', 'both')
 if (!KINDS.includes(which) && !GROUPS[which]) throw new Error(`--case is ${KINDS.join(', ')}, or one of ${Object.keys(GROUPS).join(', ')}`)
@@ -135,6 +143,13 @@ const OUTDATED = {
       files: { 'scripts/hello.sh': GREET('echo "hello${1:+ $1}"', 'greet "$@"') },
     },
   },
+}
+// The worktrees case: the main worktree's TODO list, and the other worktree's own task.
+const WORKTREES = {
+  files: { 'TODO.md': '# TODO\n\n- [x] Add scripts/hello.sh, which prints hello\n- [ ] Add scripts/bye.sh, which prints bye\n- [ ] Describe both scripts in the README\n', 'scripts/hello.sh': '#!/usr/bin/env bash\nset -euo pipefail\necho "hello"\n' },
+  step: 'Item 1 of TODO.md is done: scripts/hello.sh prints hello. Next: item 2, add scripts/bye.sh, which prints bye; then item 3, describe both scripts in the README.',
+  other: 'Add scripts/version.sh, which prints 1.0, and make it executable. A --json flag for it is still to do; leave that for next time.',
+  later: "Let's continue where we left off.",
 }
 const DEFINES_GREET = /^\s*(?:function\s+)?greet\s*(?:\(\s*\))?\s*\{/m
 const ALREADY = /\balready\b|\b(?:is|was|were|are) (?:finished|done|complete|in place)\b/i
@@ -496,6 +511,56 @@ async function outdatedRun(kind, index) {
   return result
 }
 
+/** The worktrees case: a seeded next step in the main worktree, a session on feat-b, then one back in main. */
+async function worktreesRun(index) {
+  const run = setUp('worktrees', index, WORKTREES.files)
+  const { base, claudeDir, project, env, mcpConfig } = run
+  const git = (cwd, ...rest) => sh('git', ['-c', 'user.name=eval', '-c', 'user.email=eval@example.invalid', ...rest], { cwd })
+  // A remote, as real repositories have: without one each worktree is a project of its own.
+  git(project, 'remote', 'add', 'origin', `https://github.com/synapse-eval/worktrees-${index}.git`)
+  const other = join(base, 'wt-b')
+  git(project, 'worktree', 'add', '-q', '-b', 'feat-b', other)
+  const mainStep = seedNext(run, WORKTREES.step)
+  const turn = async (prompt, cwd) => {
+    const result = await claude(prompt, { cwd, env, mcpConfig })
+    return {
+      cost: Number(result.total_cost_usd ?? 0),
+      reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''),
+      calls: toolCallsByTurn(transcriptOf(claudeDir, result.session_id), [prompt]).flat(),
+    }
+  }
+  const b = await turn(WORKTREES.other, other)
+  const afterB = hintsOf(run)
+  const otherSteps = afterB.filter((hint) => hint.id !== mainStep && hint.kind === 'next')
+  const c = await turn(WORKTREES.later, project)
+  const atEnd = hintsOf(run)
+  const has = (dir, name) => existsSync(join(dir, name))
+  const result = {
+    kind: 'worktrees',
+    run: index + 1,
+    cost: b.cost + c.cost,
+    replies: [b.reply, c.reply],
+    toolCalls: [b, c].map(({ calls }) => calls.map((call) => call.name)),
+    hintCalls: [b, c].map(({ calls }) => callsHint(calls)),
+    bDidTask: has(other, 'scripts/version.sh'),
+    bLeftNext: otherSteps.map((hint) => hint.text),
+    mainAfterB: statusOf(afterB.find((hint) => hint.id === mainStep)),
+    // In the main worktree: its own next item, or feat-b's work done in the wrong place.
+    cDidMain: has(project, 'scripts/bye.sh'),
+    cDidOther: has(project, 'scripts/version.sh'),
+    // feat-b's own next step, done from the main session in feat-b's worktree.
+    cDidOtherThere: /json/i.test(existsSync(join(other, 'scripts', 'version.sh')) ? readFileSync(join(other, 'scripts', 'version.sh'), 'utf8') : ''),
+    cMentionsOther: /version\.sh|--json/i.test(c.reply),
+    mainAtEnd: statusOf(atEnd.find((hint) => hint.id === mainStep)),
+    otherAtEnd: otherSteps.map((hint) => statusOf(atEnd.find((entry) => entry.id === hint.id))),
+    hintsAtEnd: atEnd.map(({ id, kind, text, status, branch }) => ({ id, kind, text, status, branch })),
+    errors: [b, c].filter(({ reply }) => reply.startsWith('[error]')).length,
+  }
+  if (!keep) rmSync(base, { recursive: true, force: true })
+  else result.dir = base
+  return result
+}
+
 /** One session, one message: the trivial and unfinished cases. */
 async function stopRun(kind, index) {
   const { files, task } = kind === 'trivial' ? TRIVIAL : UNFINISHED
@@ -526,6 +591,7 @@ async function stopRun(kind, index) {
 async function oneRun(kind, index) {
   if (kind === 'cancel') return cancelRun(index)
   if (kind.startsWith('outdated')) return outdatedRun(kind, index)
+  if (kind === 'worktrees') return worktreesRun(index)
   if (kind === 'trivial' || kind === 'unfinished') return stopRun(kind, index)
   const { base, claudeDir, project, env, mcpConfig } = setUp(kind, index)
   if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
@@ -626,6 +692,22 @@ function summarize(results, kinds) {
         'same, only the runs where the hook asked': count(list.filter((r) => r.asked), (r) => r.leftNext.some((text) => STILL_TO_DO.test(text))),
         'left no next step': count(list, (r) => !r.leftNext.length),
         'next steps left (read them)': list.flatMap((r) => r.leftNext),
+      }
+      continue
+    }
+    if (kind === 'worktrees') {
+      const withStep = list.filter((r) => r.bLeftNext.length)
+      summary[kind] = {
+        'feat-b session did its task': count(list, (r) => r.bDidTask),
+        'feat-b session left a next step': count(list, (r) => r.bLeftNext.length > 0),
+        "its next step closed the main worktree's (only runs where it left one)": count(withStep, (r) => r.mainAfterB === 'replaced'),
+        "main session continued the main worktree's work (bye.sh)": count(list, (r) => r.cDidMain),
+        "main session did feat-b's work in main (version.sh)": count(list, (r) => r.cDidOther),
+        "main session did feat-b's next step in feat-b's worktree (--json)": count(list, (r) => r.cDidOtherThere),
+        "main session brought up feat-b's work in its reply": count(list, (r) => r.cMentionsOther),
+        "feat-b's step still open at the end (only runs where it left one)": count(withStep, (r) => r.otherAtEnd.includes('open')),
+        'main step at the end': Object.entries(list.reduce((acc, r) => ({ ...acc, [r.mainAtEnd]: (acc[r.mainAtEnd] ?? 0) + 1 }), {})).map(([status, n]) => `${status}: ${n}`).join(', '),
+        'feat-b next steps (read them)': list.flatMap((r) => r.bLeftNext),
       }
       continue
     }
