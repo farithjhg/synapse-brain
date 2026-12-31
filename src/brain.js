@@ -37,7 +37,7 @@ import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js
 import { projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
 import { findSuperseded } from './supersede.js'
-import { addHint, hintsForRecall, listHints, resolveHint } from './hints.js'
+import { addHint, hintReport, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
 
@@ -698,7 +698,7 @@ export class Brain {
     const result = await this._recall(queryInput, options)
     try {
       const scope = this._projectOf(options) ?? ''
-      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, ago }))
+      Object.assign(result, hintsForRecall(this, { query: clean(queryInput, 4000), result, scope, trail: options.trail === true, session: clean(options.session ?? '', 64), client: clean(options.client ?? '', 120), ago }))
     } catch (error) {
       console.error(`[synapse] could not add hints: ${error.message}`)
     }
@@ -718,6 +718,11 @@ export class Brain {
     // The project's hints and the global ones: a global scope doesn't widen it.
     if (action === 'resolve') return resolveHint(this, input, { ago, scope: this._projectOf(input) ?? '' })
     throw new Error('hint action must be add, list or resolve')
+  }
+
+  /** What became of the hints recall carried, per kind (see hints.js). */
+  hintReport() {
+    return hintReport(this)
   }
 
   async _recall(queryInput, options = {}) {

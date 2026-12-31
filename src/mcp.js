@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { createInterface } from 'node:readline'
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -247,7 +248,7 @@ const TOOLS = [
         text: { type: 'string', description: 'add: the hint, self-contained, e.g. "Use case: dub the user\'s courses into English with their own cloned voice."' },
         about: { type: 'string', description: 'add, optional: the fact id (n_...) the hint is about; it then travels with that fact.' },
         id: { type: 'string', description: 'resolve: the hint id (t_...).' },
-        status: { type: 'string', enum: ['open', 'adopted', 'dropped', 'done', 'all'], description: 'resolve: what became of it. list: which to show (default open).' },
+        status: { type: 'string', enum: ['open', 'adopted', 'dropped', 'done', 'replaced', 'all'], description: 'resolve: what became of it (open, adopted, dropped or done). list: which to show (default open; replaced: next steps closed by a later one).' },
         note: { type: 'string', description: 'resolve, optional: why.' },
         scope: { type: 'string', enum: ['project', 'global'], description: 'project: the hint holds only in the current project; add refuses it when no project is known, so pass project then. global: it holds everywhere. Default: the current project, or global when none is known.' },
         project: { type: 'string', description: 'Optional: the project folder or git remote; defaults to the repository Synapse was started in.' },
@@ -289,14 +290,14 @@ function toolsFor(readOnly) {
   )
 }
 
-async function callTool(name, args, brain, readOnly = false, client = '', trail = false) {
+async function callTool(name, args, brain, readOnly = false, client = '', trail = false, session = '') {
   const partly = (name === 'review' && (args.action ?? 'list') !== 'list') || (name === 'hint' && (args.action ?? 'add') !== 'list')
   if (readOnly && (WRITE_TOOLS.has(name) || partly)) {
     throw new Error(`memory is read-only here, so ${partly ? `${name} ${args.action ?? 'add'}` : name} is not available. Tell the user instead.`)
   }
   switch (name) {
     case 'recall':
-      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, client, trail, ...(readOnly ? { learn: false } : {}) })
+      return brain.recall(args.query, { topK: args.topK, minScore: args.minScore, raiseOnly: true, project: args.project, client, trail, session, ...(readOnly ? { learn: false } : {}) })
     case 'remember':
       return brain.remember(args)
     case 'search':
@@ -344,6 +345,7 @@ const MAX_CLIENT_SESSIONS = 1000
  */
 export function createMcpHandler({ brain, version = PKG_VERSION, instructions = INSTRUCTIONS, readOnly }) {
   const clients = new Map() // session ('' over stdio) -> client label
+  const sessionIds = new Map() // session -> a random id, so what a session was shown can be told apart later
   const recalled = new Set() // sessions that already had their first recall (it carries the trail)
   const ok = (id, result) => ({ jsonrpc: '2.0', id, result })
   // Given here, or from the config (SYNAPSE_READ_ONLY, or mcp.readOnly), read live.
@@ -363,10 +365,12 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
       case 'initialize': {
         clients.delete(session)
         clients.set(session, clientLabel(params?.clientInfo))
+        sessionIds.set(session, randomUUID())
         recalled.delete(session)
         if (clients.size > MAX_CLIENT_SESSIONS) {
           const oldest = clients.keys().next().value
           clients.delete(oldest)
+          sessionIds.delete(oldest)
           recalled.delete(oldest)
         }
         const requested = params?.protocolVersion
@@ -387,7 +391,7 @@ export function createMcpHandler({ brain, version = PKG_VERSION, instructions = 
         try {
           const trail = name === 'recall' && !recalled.has(session)
           if (trail) recalled.add(session)
-          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly(), clients.get(session) ?? '', trail)))
+          return ok(id, textResult(await callTool(name, params?.arguments ?? {}, brain, isReadOnly(), clients.get(session) ?? '', trail, sessionIds.get(session) ?? '')))
         } catch (error) {
           console.error(`[synapse] tool ${name} failed: ${error?.message ?? error}`)
           return ok(id, errorResult(error?.message ?? String(error)))

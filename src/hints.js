@@ -19,7 +19,11 @@ import { findSecret } from './secrets.js'
 export const HINT_KINDS = Object.freeze(['idea', 'tip', 'next'])
 // open: waiting. adopted: the idea was done (it may become a fact). dropped:
 // not worth it. done: a next step that was finished, or a tip no longer needed.
-export const HINT_STATUSES = Object.freeze(['open', 'adopted', 'dropped', 'done'])
+// replaced: a next step closed by a later one, finished or not; only Synapse sets it.
+export const HINT_STATUSES = Object.freeze(['open', 'adopted', 'dropped', 'done', 'replaced'])
+const RESOLVE_STATUSES = HINT_STATUSES.filter((status) => status !== 'replaced')
+// An open hint shown this often and never resolved is probably stale, or used and never marked.
+const SHOWN_OFTEN = 5
 
 const MAX_SHOWN = 3
 const MAX_TEXT = 600
@@ -67,7 +71,7 @@ export function addHint(brain, input = {}, { ago, scope }) {
     if (kind === 'next') {
       for (const hint of brain.store.hintsIn(scope)) {
         if (hint.kind === 'next' && hint.status === 'open' && hint.scope === scope) {
-          brain.store.setHintStatus(hint.id, 'done', 'a later next step replaced it', now)
+          brain.store.setHintStatus(hint.id, 'replaced', 'a later next step replaced it', now)
           closed.push(hint.id)
         }
       }
@@ -90,14 +94,13 @@ export function listHints(brain, input = {}, { ago, scope }) {
   return { hints: hints.map((hint) => view(hint, ago, now)), counts: brain.store.countHints(scope) }
 }
 
-/** Say what became of a hint: adopted, dropped, done (or open again). */
-/** Resolve a hint of this project or a global one; another project's hint reads as missing. */
+/** Say what became of a hint: adopted, dropped, done (or open again). A hint of this project or a global one; another project's hint reads as missing. */
 export function resolveHint(brain, input = {}, { ago, scope = '' }) {
   const id = String(input.id ?? '').trim()
   const hint = id && brain.store.getHint(id)
   if (!hint || (hint.scope !== '' && hint.scope !== scope)) throw new Error(`no hint ${id} in this project`)
   const status = String(input.status ?? '').trim()
-  if (!HINT_STATUSES.includes(status)) throw new Error(`status must be one of ${HINT_STATUSES.join(', ')}`)
+  if (!RESOLVE_STATUSES.includes(status)) throw new Error(`status must be one of ${RESOLVE_STATUSES.join(', ')}`)
   const note = clean(input.note, MAX_TEXT)
   if (note && findSecret(note)) throw new Error('Not stored: the note looks like a secret.')
   const now = Date.now()
@@ -118,7 +121,7 @@ export function resolveHint(brain, input = {}, { ago, scope = '' }) {
  * about that fact. With `trail`, also the latest open next step, so an agent
  * starting a session picks up where the last one stopped.
  */
-export function hintsForRecall(brain, { query, result, scope, trail = false, ago }) {
+export function hintsForRecall(brain, { query, result, scope, trail = false, session = '', client = '', ago }) {
   const open = brain.store.hintsIn(scope).filter((hint) => hint.status === 'open')
   const facts = brain._snapshot().neurons.filter((neuron) => neuron.scope === scope).length
   const now = Date.now()
@@ -142,7 +145,7 @@ export function hintsForRecall(brain, { query, result, scope, trail = false, ago
       if (latest && !shown.some((hint) => hint.id === latest.id)) shown.unshift(latest)
     }
     if (shown.length) {
-      for (const hint of shown) brain.store.hintShown(hint.id)
+      brain.store.hintsShown(shown.map((hint) => hint.id), { session, client, now })
       out.hints = shown.map((hint) => view(hint, ago, now))
       out.hintsNote =
         'Hints are not facts: ideas, tips and next steps left by earlier agents. Use one if it helps, mention ideas to the user rather than acting on them, and call hint resolve when one is adopted, dropped or done.'
@@ -153,4 +156,67 @@ export function hintsForRecall(brain, { query, result, scope, trail = false, ago
     out.hintNudge = 'This project has facts but no open ideas. Once the basic flow works, leave possible use cases and improvements with hint add, kind idea.'
   }
   return out
+}
+
+/**
+ * What became of the hints that recall carried, per kind, over the whole
+ * memory. Hints never shown are counted apart: nobody could act on them. Of
+ * the shown ones, each is in exactly one of:
+ *
+ * - actedOn:  resolved as adopted or done.
+ * - dropped:  resolved as not worth it.
+ * - replaced: a next step closed by a later one. The session may have finished
+ *             it first and not said so, so it is neither a hit nor a miss.
+ * - open:     never resolved; openOften of them were shown 5 times or more.
+ *
+ * It is a floor: a hint that helped and was never resolved counts as open.
+ */
+export function hintReport(brain) {
+  const kinds = {}
+  for (const kind of HINT_KINDS) kinds[kind] = { left: 0, neverShown: 0, shown: 0, actedOn: 0, dropped: 0, replaced: 0, open: 0, openOften: 0, timesShown: 0, multiSession: 0 }
+  for (const hint of brain.store.hintUse()) {
+    const row = kinds[hint.kind]
+    if (!row) continue
+    row.left += 1
+    if (!hint.shown) {
+      row.neverShown += 1
+      continue
+    }
+    row.shown += 1
+    row.timesShown += hint.shown
+    if (hint.sessions > 1) row.multiSession += 1
+    if (hint.status === 'adopted' || hint.status === 'done') row.actedOn += 1
+    else if (hint.status === 'dropped') row.dropped += 1
+    else if (hint.status === 'replaced') row.replaced += 1
+    else {
+      row.open += 1
+      if (hint.shown >= SHOWN_OFTEN) row.openOften += 1
+    }
+  }
+  return kinds
+}
+
+/** The report as a table for the terminal. */
+export function formatHintReport(report) {
+  const label = { idea: 'Ideas', tip: 'Tips', next: 'Next steps' }
+  const columns = [
+    ['Left', 'left'],
+    ['Never shown', 'neverShown'],
+    ['Shown', 'shown'],
+    ['Acted on', 'actedOn'],
+    ['Dropped', 'dropped'],
+    ['Replaced', 'replaced'],
+    ['Still open', 'open'],
+    [`Open, shown ${SHOWN_OFTEN}+ times`, 'openOften'],
+  ]
+  const lines = [`${''.padEnd(12)}${columns.map(([title]) => title.padStart(title.length + 2)).join('')}`]
+  for (const kind of HINT_KINDS) {
+    lines.push(`${label[kind].padEnd(12)}${columns.map(([title, key]) => String(report[kind][key]).padStart(title.length + 2)).join('')}`)
+  }
+  return `${lines.join('\n')}
+
+Acted on, dropped, replaced and still open split the hints that were shown.
+"Acted on" is a floor: a hint that helped but was never resolved counts as still open.
+A replaced next step may have been finished first; Synapse can't tell.
+`
 }
