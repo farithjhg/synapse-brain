@@ -103,7 +103,12 @@ Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on
 **Honest limits:**
 
 - ABCD is a routing task, not personal memory, and a personal-memory benchmark is still to do.
-- Next steps don't need the memory server. With the same hooks and instructions and the next step in a plain NEXT.md file, fresh sessions did as well, 10 of 10 each: they left a step when work was unfinished, none after a one-line fix, and dropped a cancelled step. What Synapse adds is the rest: facts recalled by meaning, one memory across projects and branches, review of changes, the map. Those are not measured against a file yet.
+- At this size, a plain file does as well as Synapse, for about half the cost. The eval ran the same hooks and instructions, with next steps in a NEXT.md and facts in a MEMORY.md shown at the start of each session. Fresh sessions, 10 per case, did as well as with Synapse:
+  - Next steps: left one when work was unfinished, none after a one-line fix, and dropped a cancelled one.
+  - Facts: among 40 facts, a backup script followed all four that applied, including one that had changed since, 10/10.
+  - Learning: a convention heard in passing was kept and followed by the next session, 10/10.
+  - Cost: Synapse sessions read about twice the input tokens, $0.14 against $0.06 per facts session.
+  - Not measured against a file yet: a memory too large to show whole, recall by meaning with embeddings, one memory across projects, and review of changes on the map.
 - Online memories are reached through a secret link rather than a sign-in, which is fine for friends but not yet for a public launch.
 - See [docs/PRODUCT.md](docs/PRODUCT.md) for the full review.
 
