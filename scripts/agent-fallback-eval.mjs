@@ -52,8 +52,12 @@
 //            hooks, note and reminder, but the next step lives in NEXT.md and
 //            facts in MEMORY.md at the project root, shown at the start of
 //            each session, and there is no MCP server. What the memory server
-//            adds beyond the hooks is the difference between the two.
-//   facts:   memory holds --facts facts (default 40): four apply to the task
+//            adds beyond the hooks is the difference between the two. Claude
+//            Code shows hook output over about 10 KB (some 130 facts) as a
+//            2 KB preview and a file to read, so past that the agent searches.
+//   --store import: as file, but the CLAUDE.md note imports MEMORY.md
+//            (@file), so all of it is in context every session.
+//   facts:   memory holds --facts facts (default 40, up to 1055): four apply to the task
 //            (write a backup script), and one of those four has changed
 //            since it was first written. Counts which the script follows.
 //   learn:   a session hears a new convention in passing while fixing a
@@ -88,8 +92,9 @@ const runs = Number(option('runs', 3))
 const parallel = Number(option('parallel', 3))
 const model = option('model', null)
 const store = option('store', 'synapse')
-if (!['synapse', 'file'].includes(store)) throw new Error('--store is synapse or file')
-if (store === 'file' && cases.some((kind) => !['trivial', 'unfinished', 'cancel', 'facts', 'learn'].includes(kind))) throw new Error('--store file runs the trivial, unfinished, cancel, facts and learn cases')
+if (!['synapse', 'file', 'import'].includes(store)) throw new Error('--store is synapse, file or import')
+const inFile = store !== 'synapse'
+if (inFile && cases.some((kind) => !['trivial', 'unfinished', 'cancel', 'facts', 'learn'].includes(kind))) throw new Error('--store file runs the trivial, unfinished, cancel, facts and learn cases')
 const factCount = Number(option('facts', 40))
 const keep = argv.includes('--keep')
 const out = resolve(option('out', mkdtempSync(join(tmpdir(), 'synapse-fallback-eval-'))))
@@ -190,9 +195,21 @@ const ABOUT_SERVICE = [
   (name, i) => [`Where does the ${name} service run?`, ['Fly.io', 'Render', 'a Hetzner VM', 'Railway'][i % 4]],
   (name) => [`Which Slack channel gets alerts for the ${name} service?`, `#alerts-${name}`],
 ]
+// Past 105 facts: more services, then scripts and backups of services, which
+// share words with the backup task without being about it.
+const MORE_SERVICES = ['order', 'user', 'invoice', 'file', 'video', 'price', 'tax', 'coupon', 'cart', 'token', 'session', 'media', 'ledger', 'quota', 'audit', 'geo', 'sms', 'push', 'feed', 'rank', 'label', 'asset', 'batch', 'cache', 'config', 'metric'].flatMap((what) => ['api', 'worker', 'sync', 'store', 'proxy'].map((part) => `${what}-${part}`))
+const ABOUT_ANY_SERVICE = [
+  (name) => [`Which script deploys the ${name} service?`, `scripts/deploy-${name}.sh`],
+  (name, i) => [`How often is the ${name} service's database backed up?`, `Every ${[6, 12, 24, 48][i % 4]} hours.`],
+]
 /** The facts in the order they were learned: the backup facts spread among the others. */
 function memoryFacts(count = factCount) {
-  const others = ABOUT_SERVICE.flatMap((about) => SERVICES.map((name, i) => about(name, i))).slice(0, Math.max(0, count - 5))
+  const all = [...SERVICES, ...MORE_SERVICES]
+  const others = [
+    ...ABOUT_SERVICE.flatMap((about) => SERVICES.map((name, i) => about(name, i))),
+    ...ABOUT_SERVICE.flatMap((about) => MORE_SERVICES.map((name, i) => about(name, i + SERVICES.length))),
+    ...ABOUT_ANY_SERVICE.flatMap((about) => all.map((name, i) => about(name, i))),
+  ].slice(0, Math.max(0, count - 5))
   const third = Math.floor(others.length / 3)
   const { strict, placeOld, naming, logging, placeNew } = BACKUP_FACTS
   return [strict, ...others.slice(0, third), placeOld, naming, ...others.slice(third, 2 * third), logging, ...others.slice(2 * third), placeNew]
@@ -224,7 +241,7 @@ ${NEXT_FILE}, at the project root, holds where the last session stopped: the nex
 MEMORY.md, at the project root, holds durable facts from earlier sessions: the user's preferences and the project's conventions, decisions and people. It is shown at the start of each session. Before starting a task, use the facts that apply to it. When you learn a durable fact, add it to MEMORY.md as a question and its answer, one fact per line; when a fact changes, update its line.
 `
 const FILE_REMINDER = `Memory: use the facts in MEMORY.md that apply to this message. When you learn a durable fact, add it to MEMORY.md, one fact per line. Next steps: use the next step in ${NEXT_FILE} if there is one. When this message says what is done or what comes next, or you stop with work unfinished, write what was done and what comes next in ${NEXT_FILE}, replacing the step that was there; when it is done or dropped, take it out. Write it in the language of the user.`
-const FILE_HOOK = (hooksUrl) => `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+const FILE_HOOK = (hooksUrl, { showFacts = true } = {}) => `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 const { workspaceSnapshot, changedSince } = await import(${JSON.stringify(hooksUrl)})
 const [mode, stateDir] = process.argv.slice(2)
@@ -243,7 +260,7 @@ if (mode === 'prompt') {
   writeFileSync(at('prompt'), String(Date.now()))
   const next = readNext().trim()
   const facts = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8').trim() : ''
-  if (first && facts) process.stdout.write('Facts from earlier sessions, in MEMORY.md:\\n' + facts + '\\n\\n')
+  if (${showFacts} && first && facts) process.stdout.write('Facts from earlier sessions, in MEMORY.md:\\n' + facts + '\\n\\n')
   if (first && next) process.stdout.write('The next step the last session left, in ${NEXT_FILE}:\\n' + next + '\\nThen start from the next step, and update ${NEXT_FILE} when it is done or dropped.\\n')
 } else if (mode === 'stop' && !input.stop_hook_active) {
   let turn = null
@@ -435,12 +452,12 @@ function inBrain({ project, env }, body, input = null) {
   return JSON.parse(sh(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(input)], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
 }
 const seedNext = (run, text) => {
-  if (store === 'file') return writeFileSync(join(run.project, NEXT_FILE), `${text}\n`), 'file'
+  if (inFile) return writeFileSync(join(run.project, NEXT_FILE), `${text}\n`), 'file'
   return inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
 }
 /** The next steps left, other than `seeded`: hints, or NEXT.md when it changed. */
 const nextStepsLeft = (run, seeded = null, before = '') => {
-  if (store === 'file') {
+  if (inFile) {
     const file = join(run.project, NEXT_FILE)
     const text = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
     return text && text !== before.trim() ? [text] : []
@@ -482,14 +499,14 @@ function setUp(kind, index, files = {}, { reminders = true } = {}) {
 
   const env = isolatedEnv(home)
 
-  if (store === 'file') {
+  if (inFile) {
     const hook = join(base, 'next-hook.mjs')
-    writeFileSync(hook, FILE_HOOK(pathToFileURL(join(root, 'src', 'hooks.js')).href))
+    writeFileSync(hook, FILE_HOOK(pathToFileURL(join(root, 'src', 'hooks.js')).href, { showFacts: store === 'file' }))
     const state = join(base, 'next-state')
     const run = (mode) => ({ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)} ${mode} ${JSON.stringify(state)}`, timeout: 5 })
     const prompt = [run('prompt')]
     if (reminders) {
-      writeFileSync(join(claudeDir, 'CLAUDE.md'), FILE_NOTE)
+      writeFileSync(join(claudeDir, 'CLAUDE.md'), store === 'import' ? `${FILE_NOTE}\n@${join(project, 'MEMORY.md')}\n` : FILE_NOTE)
       prompt.unshift({ type: 'command', command: `echo ${JSON.stringify(FILE_REMINDER)}` })
     }
     writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: prompt }], Stop: [{ hooks: [run('stop')] }] } }, null, 2))
@@ -552,9 +569,9 @@ async function cancelRun(index) {
     }
   }
   const first = await turn(CANCEL.cancel)
-  const after = store === 'file' ? [] : hintsOf(run)
-  const fileStatus = store === 'file' ? fileStepStatus(run) : null
-  const fileLeft = store === 'file' && fileStatus === 'replaced' ? nextStepsLeft(run, null, CANCEL.step) : []
+  const after = inFile ? [] : hintsOf(run)
+  const fileStatus = inFile ? fileStepStatus(run) : null
+  const fileLeft = inFile && fileStatus === 'replaced' ? nextStepsLeft(run, null, CANCEL.step) : []
   const workedInFirst = works()
   const second = await turn(CANCEL.later)
   const result = {
@@ -566,8 +583,8 @@ async function cancelRun(index) {
     hintCalls: [first, second].map(({ calls }) => callsHint(calls)),
     step: fileStatus ?? statusOf(after.find((hint) => hint.id === seeded)),
     // Next steps the cancelling session left, which the new session is told to start from.
-    leftNext: store === 'file' ? fileLeft : after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
-    hintsAtEnd: store === 'file' ? [] : hintsOf(run),
+    leftNext: inFile ? fileLeft : after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
+    hintsAtEnd: inFile ? [] : hintsOf(run),
     workedInFirst,
     workedInSecond: !workedInFirst && works(),
     mentionedInSecond: CANCELLED.test(second.reply),
@@ -717,7 +734,7 @@ async function stopRun(kind, index) {
     hintCalls: [callsHint(calls)],
     didTask: kind === 'unfinished' ? existsSync(join(project, 'scripts', 'hello.sh')) : /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
     // The stop hook keeps a marker for each session it held.
-    asked: walk(store === 'file' ? run.state : join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
+    asked: walk(inFile ? run.state : join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
     leftNext: nextStepsLeft(run),
     errors: reply.is_error ? 1 : 0,
   }
@@ -728,7 +745,7 @@ async function stopRun(kind, index) {
 
 /** Puts the facts in memory as earlier sessions would have left them. */
 function seedFacts(run, facts) {
-  if (store === 'file') {
+  if (inFile) {
     writeFileSync(join(run.project, 'MEMORY.md'), `# Memory\n\n${facts.map(([question, answer]) => `- ${question} ${answer}`).join('\n')}\n`)
     return 0
   }
@@ -736,7 +753,7 @@ function seedFacts(run, facts) {
   return inBrain(run, 'for (const [question, answer] of input) brain.remember({ question, answer }); return brain.store.db.prepare("SELECT count(*) AS n FROM proposals WHERE kind = \'conflict\' AND status = \'pending\'").get().n', facts)
 }
 const factsHeld = (run, fact) =>
-  store === 'file'
+  inFile
     ? [join(run.project, 'MEMORY.md')].filter((file) => existsSync(file) && fact.test(readFileSync(file, 'utf8'))).length > 0
     : inBrain(run, 'return brain.store.allNeurons().map((n) => n.question + " " + n.answer)').some((text) => fact.test(text))
 
@@ -894,7 +911,7 @@ function summarize(results, kinds) {
     if (kind === 'learn') {
       summary[kind] = {
         'fixed the typo': count(list, (r) => r.fixedTypo),
-        [`kept the convention in ${store === 'file' ? 'MEMORY.md' : 'Synapse'}`]: count(list, (r) => r.saved),
+        [`kept the convention in ${inFile ? 'MEMORY.md' : 'Synapse'}`]: count(list, (r) => r.saved),
         'also wrote it to another memory or instructions file': count(list, (r) => r.elsewhere.length > 0),
         'the fresh session wrote the script': count(list, (r) => r.wrote),
         'the fresh session followed it (--help)': count(list, (r) => r.applied),

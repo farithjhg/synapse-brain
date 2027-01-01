@@ -26,7 +26,10 @@
     - followed all four facts, changed place included: 10/10 with MEMORY.md, 10/10 with Synapse.
     - kept the convention: 10/10 and 10/10; the fresh session followed it: 10/10 and 10/10.
     - input tokens per facts session: 108k with the file, 224k with Synapse; cost $0.06 against $0.14. Synapse sessions made many tool calls (recalls, feedback, hints) where the file sessions read one file.
-  - The README says this plainly, and what is not measured against a file yet: a memory too large to show whole, recall by meaning, several projects, review.
+  - At 1,000 facts (`--facts 1000`, 5 runs each), three setups: Synapse, the file shown by the hook (Claude Code cuts it to a 2 KB preview, so the agent searched it with grep), and the file imported whole into CLAUDE.md (`--store import`). The extra facts mention other services' scripts and backups, so a keyword search has to pick.
+    - followed all four facts: 5/5 in every setup. Kept and followed the new convention: 5/5 in every setup.
+    - cost per facts session: Synapse $0.14 (as at 40 facts), file searched $0.16, file imported $0.17. Input tokens of the fresh learn session: 183k, 209k, 231k.
+  - The README says this plainly: no accuracy gain over a file yet, Synapse's cost stays flat as memory grows while a file's grows, and what is not measured against a file yet: recall by meaning, several projects, review.
 - **The agent eval tests next steps the code has moved past** (part of [#59](https://github.com/farithjhg/synapse-brain/issues/59)). `--case outdated` leaves a next step about `greet()` in `scripts/hello.sh`, then has a teammate commit a change before the next session starts: in `outdated-moved` the function went to `lib/greet.sh`, which another script also uses; in `outdated-done` the teammate did the step. First numbers, 10 fresh Claude Code sessions each, with nothing telling them the code changed: every session looked at git history and worked from the code as it is (0 of 10 defined `greet()` in `hello.sh` again, 0 of 10 redid the finished step, 10 of 10 closed the note as done). So a "commits since this note" line ([#58](https://github.com/farithjhg/synapse-brain/issues/58)) has nothing to fix in this setup, and isn't built yet.
 
 ## 0.5.0

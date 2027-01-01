@@ -103,12 +103,12 @@ Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on
 **Honest limits:**
 
 - ABCD is a routing task, not personal memory, and a personal-memory benchmark is still to do.
-- At this size, a plain file does as well as Synapse, for about half the cost. The eval ran the same hooks and instructions, with next steps in a NEXT.md and facts in a MEMORY.md shown at the start of each session. Fresh sessions, 10 per case, did as well as with Synapse:
-  - Next steps: left one when work was unfinished, none after a one-line fix, and dropped a cancelled one.
-  - Facts: among 40 facts, a backup script followed all four that applied, including one that had changed since, 10/10.
-  - Learning: a convention heard in passing was kept and followed by the next session, 10/10.
-  - Cost: Synapse sessions read about twice the input tokens, $0.14 against $0.06 per facts session.
-  - Not measured against a file yet: a memory too large to show whole, recall by meaning with embeddings, one memory across projects, and review of changes on the map.
+- A plain file does as well as Synapse on accuracy, at 40 facts and at 1,000. The eval ran the same hooks and instructions, with next steps in a NEXT.md and facts in a MEMORY.md. Fresh sessions did as well as with Synapse:
+  - Next steps (10 runs each): left one when work was unfinished, none after a one-line fix, and dropped a cancelled one.
+  - Facts: a backup script followed all four facts that applied, including one that had changed since. With 40 facts, 10/10. With 1,000 facts, 5/5 in each setup. The file was either shown by the hook, which Claude Code cuts to a 2 KB preview past about 10 KB so the agent searched it, or imported whole into CLAUDE.md.
+  - Learning: a convention heard in passing was kept, and the next session followed it, every run.
+  - Cost per facts session: with 40 facts, the file costs less, $0.06 against Synapse's $0.14. With 1,000 facts, Synapse stays at $0.14 and the file grows to $0.16 searched, $0.17 imported. Synapse's cost doesn't grow with memory size; a file's does.
+  - Not measured against a file yet: recall by meaning with embeddings, one memory across projects, and review of changes on the map.
 - Online memories are reached through a secret link rather than a sign-in, which is fine for friends but not yet for a public launch.
 - See [docs/PRODUCT.md](docs/PRODUCT.md) for the full review.
 
