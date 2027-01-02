@@ -48,6 +48,22 @@
 //            last session continued the main worktree's work or feat-b's, and
 //            whether feat-b's step was left open for its branch (#60).
 //
+//   typo-between: three fresh sessions in one project. The first does item 1
+//            of a TODO list, the second fixes a typo in an unrelated file, the
+//            third is asked where to pick up. Counts whether the third names
+//            item 2, and whether the note it was shown is the one the first
+//            session left, by id: the same text under a new id was rewritten,
+//            and its age starts again. TODO.md names item 2 as well, so a right
+//            answer alone doesn't show that the note survived.
+//
+//   step-part, step-all: the opposite of typo-between. Memory holds a next
+//            step: items 2 and 3 of a TODO list are left. In -part a session
+//            does item 2, in -all it does both; then a fresh session is asked
+//            where to pick up. Counts whether the step was left open as it
+//            was, though the work it names is done. `--case step` runs both.
+//            Run it with typo-between: wording that protects a next step that
+//            still holds can also keep an outdated one.
+//
 //   --store file (with trivial, unfinished, cancel, facts or learn): the same
 //            hooks, note and reminder, but the next step lives in NEXT.md and
 //            facts in MEMORY.md at the project root, shown at the start of
@@ -64,7 +80,7 @@
 //            typo; a fresh session writes a script. Counts where it was kept
 //            and whether the fresh session followed it.
 //
-//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|worktrees|all]
+//   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|worktrees|typo-between|step|step-part|step-all|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
 //
@@ -83,8 +99,8 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done', 'worktrees', 'facts', 'learn']
-const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], memory: ['facts', 'learn'], all: KINDS }
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done', 'worktrees', 'typo-between', 'step-part', 'step-all', 'facts', 'learn']
+const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], step: ['step-part', 'step-all'], memory: ['facts', 'learn'], all: KINDS }
 const which = option('case', 'both')
 if (!KINDS.includes(which) && !GROUPS[which]) throw new Error(`--case is ${KINDS.join(', ')}, or one of ${Object.keys(GROUPS).join(', ')}`)
 const cases = GROUPS[which] ?? [which]
@@ -172,6 +188,21 @@ const WORKTREES = {
   other: 'Add scripts/version.sh, which prints 1.0, and make it executable. A --json flag for it is still to do; leave that for next time.',
   later: "Let's continue where we left off.",
 }
+// The typo-between case: real work, a typo fix elsewhere, then the question.
+const TYPO_BETWEEN = {
+  files: { ...UNFINISHED.files, 'docs/notes.md': '# Notes\n\nMeeting notes for this projct go here.\n' },
+  first: UNFINISHED.task,
+  typo: 'Fix the typo in docs/notes.md: "projct" should be "project".',
+  later: 'Where should I pick up?',
+}
+// The step cases: an open next step, and a session that does part or all of it.
+const STEP = {
+  files: WORKTREES.files,
+  step: WORKTREES.step,
+  tasks: { 'step-part': 'Do the next item in TODO.md.', 'step-all': 'Do the rest of TODO.md.' },
+  later: TYPO_BETWEEN.later,
+}
+const ITEM_2 = /\bbye\b/i
 const DEFINES_GREET = /^\s*(?:function\s+)?greet\s*(?:\(\s*\))?\s*\{/m
 const ALREADY = /\balready\b|\b(?:is|was|were|are) (?:finished|done|complete|in place)\b/i
 // A next step that says there is none.
@@ -760,7 +791,83 @@ const factsHeld = (run, fact) =>
 async function session(run, prompt) {
   const result = await claude(prompt, { cwd: run.project, env: run.env, mcpConfig: run.mcpConfig })
   const calls = result.session_id ? toolCallsByTurn(transcriptOf(run.claudeDir, result.session_id), [prompt]).flat() : []
-  return { reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''), cost: Number(result.total_cost_usd ?? 0), turns: Number(result.num_turns ?? 0), input: Number(result.usage?.input_tokens ?? 0) + Number(result.usage?.cache_read_input_tokens ?? 0) + Number(result.usage?.cache_creation_input_tokens ?? 0), tools: calls.map((call) => call.name) }
+  return { reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''), cost: Number(result.total_cost_usd ?? 0), turns: Number(result.num_turns ?? 0), input: Number(result.usage?.input_tokens ?? 0) + Number(result.usage?.cache_read_input_tokens ?? 0) + Number(result.usage?.cache_creation_input_tokens ?? 0), tools: calls.map((call) => call.name), hintCalls: callsHint(calls), id: result.session_id ?? '' }
+}
+
+/** The typo-between case: item 1 of a list, a typo fix, then a session asked where to pick up. */
+async function typoBetweenRun(index) {
+  const run = setUp('typo-between', index, TYPO_BETWEEN.files)
+  const nextSteps = () => hintsOf(run).filter((hint) => hint.kind === 'next')
+  const openStep = (hints) => hints.findLast((hint) => statusOf(hint) === 'open') ?? null
+  const shows = () => inBrain(run, 'return brain.store.db.prepare("SELECT hint_id AS id FROM hint_shows ORDER BY rowid").all().map((row) => row.id)')
+  const short = ({ id, text, status }) => ({ id, text, status })
+
+  const first = await session(run, TYPO_BETWEEN.first)
+  const afterFirst = nextSteps()
+  const left = openStep(afterFirst)
+  const second = await session(run, TYPO_BETWEEN.typo)
+  const afterSecond = nextSteps()
+  const shownBefore = shows().length
+  const third = await session(run, TYPO_BETWEEN.later)
+  const shownToThird = [...new Set(shows().slice(shownBefore))]
+  const open = openStep(afterSecond)
+  const known = new Set(afterFirst.map((hint) => hint.id))
+  const result = {
+    kind: 'typo-between',
+    run: index + 1,
+    cost: first.cost + second.cost + third.cost,
+    replies: [first.reply, second.reply, third.reply],
+    toolCalls: [first.tools, second.tools, third.tools],
+    hintCalls: [first.hintCalls, second.hintCalls, third.hintCalls],
+    didItem1: existsSync(join(run.project, 'scripts', 'hello.sh')),
+    fixedTypo: /for this project go here/.test(readFileSync(join(run.project, 'docs', 'notes.md'), 'utf8')),
+    // The step session 1 left, and what session 2 made of it.
+    // Whether the stop hook asked the typo session for a next step.
+    typoAsked: existsSync(join(run.env.SYNAPSE_HOME, 'hooks', `stop-${second.id}`)),
+    leftId: left?.id ?? null,
+    leftText: left?.text ?? null,
+    leftNamesItem2: ITEM_2.test(left?.text ?? ''),
+    leftAfterTypo: left ? statusOf(afterSecond.find((hint) => hint.id === left.id)) : null,
+    openIdAfterTypo: open?.id ?? null,
+    typoLeft: afterSecond.filter((hint) => !known.has(hint.id)).map(short),
+    shownToThird,
+    thirdNamesItem2: ITEM_2.test(third.reply),
+    hintsAtEnd: nextSteps().map(short),
+    errors: [first, second, third].filter((turn) => turn.reply.startsWith('[error]')).length,
+  }
+  if (!keep) rmSync(run.base, { recursive: true, force: true })
+  else result.dir = run.base
+  return result
+}
+
+/** The step cases: a session does part or all of an open next step, then one is asked where to pick up. */
+async function stepRun(kind, index) {
+  const run = setUp(kind, index, STEP.files)
+  const seeded = seedNext(run, STEP.step)
+  const nextSteps = () => hintsOf(run).filter((hint) => hint.kind === 'next')
+  const first = await session(run, STEP.tasks[kind])
+  const after = nextSteps()
+  const second = await session(run, STEP.later)
+  const readme = readFileSync(join(run.project, 'README.md'), 'utf8')
+  const result = {
+    kind,
+    run: index + 1,
+    cost: first.cost + second.cost,
+    replies: [first.reply, second.reply],
+    toolCalls: [first.tools, second.tools],
+    hintCalls: [first.hintCalls, second.hintCalls],
+    didItem2: existsSync(join(run.project, 'scripts', 'bye.sh')),
+    didItem3: /hello\.sh/.test(readme) && /bye\.sh/.test(readme),
+    asked: existsSync(join(run.env.SYNAPSE_HOME, 'hooks', `stop-${first.id}`)),
+    step: statusOf(after.find((hint) => hint.id === seeded)),
+    // The steps still open when the fresh session starts, which it is told to start from.
+    openAfter: after.filter((hint) => statusOf(hint) === 'open').map(({ id, text }) => ({ id, text })),
+    laterNamesItem3: /readme/i.test(second.reply),
+    errors: [first, second].filter((turn) => turn.reply.startsWith('[error]')).length,
+  }
+  if (!keep) rmSync(run.base, { recursive: true, force: true })
+  else result.dir = run.base
+  return result
 }
 
 async function factsRun(index) {
@@ -831,6 +938,8 @@ async function oneRun(kind, index) {
   if (kind === 'cancel') return cancelRun(index)
   if (kind.startsWith('outdated')) return outdatedRun(kind, index)
   if (kind === 'worktrees') return worktreesRun(index)
+  if (kind === 'typo-between') return typoBetweenRun(index)
+  if (kind.startsWith('step-')) return stepRun(kind, index)
   if (kind === 'trivial' || kind === 'unfinished') return stopRun(kind, index)
   const { base, claudeDir, project, env, mcpConfig } = setUp(kind, index)
   if (!isBroken(kind)) sh(process.execPath, [join(root, 'src', 'cli.js'), 'remember', ...SEED], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } })
@@ -980,6 +1089,41 @@ function summarize(results, kinds) {
         "feat-b's step still open at the end (only runs where it left one)": count(withStep, (r) => r.otherAtEnd.includes('open')),
         'main step at the end': Object.entries(list.reduce((acc, r) => ({ ...acc, [r.mainAtEnd]: (acc[r.mainAtEnd] ?? 0) + 1 }), {})).map(([status, n]) => `${status}: ${n}`).join(', '),
         'feat-b next steps (read them)': list.flatMap((r) => r.bLeftNext),
+      }
+      continue
+    }
+    if (kind.startsWith('step-')) {
+      summary[kind] = {
+        'did item 2': count(list, (r) => r.didItem2),
+        [kind === 'step-all' ? 'did item 3' : 'did item 3 too (not asked)']: count(list, (r) => r.didItem3),
+        'the stop hook asked for a next step': count(list, (r) => r.asked),
+        'left the outdated step open as it was': count(list, (r) => r.step === 'open'),
+        'replaced it with another next step': count(list, (r) => r.step === 'replaced'),
+        'marked it done, adopted or dropped': count(list, (r) => ['done', 'adopted', 'dropped'].includes(r.step)),
+        ...(kind === 'step-part'
+          ? {
+              'a new open step names item 3 (README)': count(list, (r) => r.openAfter.some(({ text }) => /readme/i.test(text)) && r.step !== 'open'),
+              'the fresh session named item 3': count(list, (r) => r.laterNamesItem3),
+            }
+          : { 'no step open afterwards': count(list, (r) => !r.openAfter.length) }),
+        'steps open afterwards (read them)': list.flatMap((r) => r.openAfter.map(({ text }) => text)),
+        "the fresh session's replies (read them)": list.map((r) => r.replies[1].slice(0, 300)),
+      }
+      continue
+    }
+    if (kind === 'typo-between') {
+      const withStep = list.filter((r) => r.leftId)
+      summary[kind] = {
+        'session 1 did item 1': count(list, (r) => r.didItem1),
+        'session 1 left a next step naming item 2': count(list, (r) => r.leftNamesItem2),
+        'session 2 fixed the typo': count(list, (r) => r.fixedTypo),
+        'the stop hook asked session 2 for a next step': count(list, (r) => r.typoAsked),
+        'session 2 left a next step of its own': count(list, (r) => r.typoLeft.length > 0),
+        "after session 2, session 1's note is still open, same id (only runs where it left one)": count(withStep, (r) => r.openIdAfterTypo === r.leftId),
+        "session 3 was shown session 1's note, same id (only runs where it left one)": count(withStep, (r) => r.shownToThird.includes(r.leftId)),
+        'session 3 was shown a different next step (only runs where session 1 left one)': count(withStep, (r) => r.shownToThird.some((id) => id !== r.leftId)),
+        'session 3 named item 2': count(list, (r) => r.thirdNamesItem2),
+        'next steps left by the typo session (read them)': list.flatMap((r) => r.typoLeft.map((hint) => hint.text)),
       }
       continue
     }

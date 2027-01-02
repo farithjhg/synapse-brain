@@ -299,3 +299,26 @@ test('stop hook: a change on disk during the turn counts, whoever made it; a hin
   await promptHook({ prompt: 'Write the export script for the project', session_id: 'd4', cwd: dir }, { openBrain, stateDir, snapshot: () => null })
   assert.equal(stopHook({ session_id: 'd4', transcript_path: '/t', cwd: dir }, { stateDir, readTranscript: () => [prompt, script].join('\n'), snapshot: () => B }), null)
 })
+
+test('stop hook: names the open next step the session was shown, so it is not written again', async () => {
+  const dir = tempDir()
+  const stateDir = join(dir, 'hooks')
+  const brain = new Brain({ config: testConfig(dir), project: PROJECT })
+  const openBrain = () => ({ recall: (...args) => brain.recall(...args), close: () => {} })
+  const step = brain.hint({ kind: 'next', text: 'Item 1 is done. Next: add scripts/bye.sh.' }).hint
+  const edit = toolUse('Edit', { file_path: 'docs/notes.md' })
+  const stop = async (id, ...lines) => {
+    await promptHook({ prompt: 'Fix the typo in docs/notes.md', session_id: id, cwd: dir }, { openBrain, stateDir, snapshot: () => null })
+    return stopHook({ session_id: id, transcript_path: '/t', cwd: dir }, { stateDir, readTranscript: () => lines.join('\n'), snapshot: () => null }).reason
+  }
+  const asked = await stop('n1', edit)
+  assert.ok(asked.includes(step.id) && asked.includes('add scripts/bye.sh'), 'names the step and its text')
+  assert.match(asked, /leave it as it is/)
+  const resolved = await stop('n2', toolUse('mcp__synapse__hint', { action: 'resolve', id: step.id, status: 'done' }), edit)
+  assert.doesNotMatch(resolved, /already open/, 'the session finished it: what comes next is new')
+  const replaced = await stop('n3', toolUse('mcp__synapse__hint', { kind: 'next', text: 'Next: something else' }), edit)
+  assert.doesNotMatch(replaced, /already open/, 'the session already replaced it')
+  brain.hint({ action: 'resolve', id: step.id, status: 'dropped' })
+  assert.doesNotMatch(await stop('n4', edit), /already open/, 'nothing open to name')
+  brain.close()
+})
