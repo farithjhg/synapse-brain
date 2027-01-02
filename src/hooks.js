@@ -18,7 +18,9 @@ import { join } from 'node:path'
  *   turn, and the stop hook compares it), so any writer counts, a Python or
  *   Node script included; and, outside git, from the transcript (editing
  *   tools, and shell commands that write, see shellChangesFiles). At most once per `stopEveryMinutes` per session, never twice in a
- *   row (Claude Code's stop_hook_active), so it can't loop.
+ *   row (Claude Code's stop_hook_active), so it can't loop. When the session
+ *   was shown an open next step, the ask names it: a new one would close it,
+ *   so it is to be left alone while it still says what is left.
  *
  * Both fail silently: a hook that breaks must never block the user.
  */
@@ -164,6 +166,11 @@ export async function promptHook(input, { openBrain, stateDir, client = 'claude-
   const brain = openBrain(input.cwd || process.cwd())
   try {
     const result = await brain.recall(prompt.slice(0, 2000) || 'What was I working on?', { client, learn: false, trail: first, session: sessionHash(input.session_id) })
+    // What the stop hook needs to know: the open next step this session was
+    // given. One from another branch isn't closed by a new one, so it isn't kept.
+    const next = result?.hints?.find((hint) => hint.kind === 'next' && !hint.branch)
+    const shown = next && sessionState(stateDir, input.session_id, 'next')
+    if (shown) writeFileSync(shown, JSON.stringify({ id: next.id, text: next.text }))
     return formatPromptContext(result)
   } finally {
     brain.close()
@@ -241,6 +248,20 @@ export function transcriptHasHintTool(text) {
 // Only a next step tells the next session where to start: a tip or an idea left
 // after the work doesn't.
 const isNextCall = (call) => !call.prompt && /__hint$/.test(call.name) && (call.input.action ?? 'add') === 'add' && call.input.kind === 'next'
+
+/** The next step this session was shown, unless it has resolved or replaced it since. */
+function openNextStep(stateDir, sessionId, calls) {
+  const file = sessionState(stateDir, sessionId, 'next')
+  if (!file || !existsSync(file)) return null
+  try {
+    const next = JSON.parse(readFileSync(file, 'utf8'))
+    const closed = calls.some((call) => isNextCall(call) || (!call.prompt && /__hint$/.test(call.name) && call.input.action === 'resolve' && call.input.id === next.id))
+    return next.id && !closed ? next : null
+  } catch {
+    return null
+  }
+}
+
 const isWork = (call) => !call.prompt && (WORK_TOOLS.has(call.name) || (call.name === 'Bash' && shellChangesFiles(call.input.command)))
 
 /**
@@ -278,8 +299,11 @@ export function stopHook(input, { stateDir, readTranscript = (path) => readFileS
   const state = sessionState(stateDir, input.session_id, 'stop')
   if (state && existsSync(state) && now - Number(readFileSync(state, 'utf8')) < everyMinutes * 60_000) return null
   if (state) writeFileSync(state, String(now))
+  const open = openNextStep(stateDir, input.session_id, calls)
+  const text = String(open?.text ?? '')
+  const standing = open ? ` A next step is already open (${open.id}): "${text.length > 300 ? `${text.slice(0, 300)}…` : text}". A new one closes it. If this session did none of it and it still says what is left, leave it as it is, even if this session did something else: don't write it again to add that. Replace it only when the work left has changed.` : ''
   return {
     decision: 'block',
-    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, look at what is left in the project, beyond what the user asked for this time (the rest of a list or plan, a part not finished or not tested). If anything is, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If nothing is, leave no next step: a change that isn't committed yet is not one by itself. If you learned something that will save the next agent time, leave a tip. With nothing to leave, or if the ${tool('hint')} tool is missing, just stop, without a word about it to the user.`,
+    reason: `Synapse: this session changed files${onDisk.length ? ` (on disk this turn: ${onDisk.slice(0, 5).join(', ')}${onDisk.length > 5 ? `, and ${onDisk.length - 5} more` : ''})` : ''} and left no next step since. Before you stop, look at what is left in the project, beyond what the user asked for this time (the rest of a list or plan, a part not finished or not tested). If anything is, call ${tool('hint')} with kind next: what was done and what comes next, in the user's language, so the next session starts there. If nothing is, leave no next step: a change that isn't committed yet is not one by itself.${standing} If you learned something that will save the next agent time, leave a tip. With nothing to leave, or if the ${tool('hint')} tool is missing, just stop, without a word about it to the user.`,
   }
 }
