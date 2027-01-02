@@ -107,7 +107,8 @@ Embedding times exclude the model call itself (about 8 ms with EmbeddingGemma on
   - Next steps (10 runs each): left one when work was unfinished, none after a one-line fix, and dropped a cancelled one.
   - Facts: a backup script followed all four facts that applied, including one that had changed since. With 40 facts, 10/10. With 1,000 facts, 5/5 in each setup. The file was either shown by the hook, which Claude Code cuts to a 2 KB preview past about 10 KB so the agent searched it, or imported whole into CLAUDE.md.
   - Learning: a convention heard in passing was kept, and the next session followed it, every run.
-  - Cost per facts session: with 40 facts, the file costs less, $0.06 against Synapse's $0.14. With 1,000 facts, Synapse stays at $0.14 and the file grows to $0.16 searched, $0.17 imported. Synapse's cost doesn't grow with memory size; a file's does.
+  - Keeping memory clean: after using the changed fact, Synapse sessions took the old one out of memory 10/10. File sessions used the new one but left the old line in MEMORY.md 9/10.
+  - Cost per facts session: with 40 facts, the file costs less, $0.06 against Synapse's $0.11. With 1,000 facts, Synapse stays at $0.11 and the file grows to $0.16 searched, $0.17 imported. Synapse's cost doesn't grow with memory size; a file's does.
   - Not measured against a file yet: recall by meaning with embeddings, one memory across projects, and review of changes on the map.
 - Online memories are reached through a secret link rather than a sign-in, which is fine for friends but not yet for a public launch.
 - See [docs/PRODUCT.md](docs/PRODUCT.md) for the full review.

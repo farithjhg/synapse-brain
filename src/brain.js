@@ -989,10 +989,22 @@ export class Brain {
     const listed = replacement
       ? [this._matchView({ neuron: replacement.newer, score: scores.get(replacement.newer.id) ?? 0 }), ...matches.filter((match) => match.id !== replacement.newer.id)]
       : matches
-    // "Check the matches" needs their answers; only for the close ones.
-    const shownMatches = uncertain
-      ? listed.map((match, index) => (index < 3 ? { ...match, answer: preview(snap.byId.get(match.id)?.answer ?? '', 400) } : match))
-      : matches
+    // The closest matches carry their answers, so the agent can use one that
+    // fits without recalling it again: the three closest when uncertain, and
+    // on a miss those within reach of the best. One that a newer fact may
+    // replace carries the newer fact too.
+    const top = listed[0]?.score ?? 0
+    const withAnswer = (match) => {
+      const neuron = snap.byId.get(match.id)
+      const newer = this._pendingReplacement(neuron, snap)?.newer
+      return {
+        ...match,
+        answer: preview(neuron?.answer ?? '', 400),
+        ...(newer && newer.id !== match.id ? { mayBeReplacedBy: { id: newer.id, question: newer.question, answer: preview(newer.answer, 400) } } : {}),
+      }
+    }
+    const shownMatches = listed.map((match, index) => (index < 3 && (uncertain || (top > 0 && match.score >= 0.6 * top)) ? withAnswer(match) : match))
+    const answered = shownMatches.some((match) => match.answer !== undefined)
     // Facts from other projects never answer here, but a close one is worth
     // pointing at: the agent can check whether it also holds in this project.
     const otherProjects = elsewhere
@@ -1128,6 +1140,8 @@ export class Brain {
         ? `Memory has nothing stored about "${swap.asked}". If no match really answers the question, answer from your own knowledge or ask the user.`
         : uncertain
         ? 'Memory has several close facts and none clearly wins. Look at matches; if one fits, use it, otherwise ask the user.'
+        : answered
+        ? 'Memory has no sure answer. The closest facts are in matches with their answers: use one only if it answers this. If a match may be replaced by a newer fact (mayBeReplacedBy) and the newer one holds, use it and settle it: remember the newer fact again with replaces set to the older id. Otherwise answer from your own knowledge or ask the user, and if the answer is a durable fact worth keeping, call remember with it.'
         : 'Memory does not know this. Answer from your own knowledge or ask the user. If the answer is a durable fact worth keeping (a preference, decision, convention or person), call remember with it.',
     }
   }

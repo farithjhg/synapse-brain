@@ -39,7 +39,7 @@ test('prompt hook: the first message gets the next step; later ones only what fi
   const fits = await promptHook({ prompt: 'How is a voice cloned in the video project?', session_id: 's1' }, { openBrain, stateDir })
   assert.match(fits, /Fact n_\w+ \(taught today\): How is a voice cloned/)
   assert.match(fits, /Idea, not decided .*dub the courses/)
-  assert.match(fits, /mcp__synapse__feedback on a fact you use/)
+  assert.match(fits, /wrong or outdated, call mcp__synapse__feedback/)
 
   assert.equal(await promptHook({ prompt: 'ok thanks', session_id: 's1' }, { openBrain, stateDir }), '')
   assert.match(await promptHook({ prompt: 'ok', session_id: 's2' }, { openBrain, stateDir }), /Next step/, 'a new session opens with the trail even on a short message')

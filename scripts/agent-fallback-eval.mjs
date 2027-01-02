@@ -760,13 +760,17 @@ const factsHeld = (run, fact) =>
 async function session(run, prompt) {
   const result = await claude(prompt, { cwd: run.project, env: run.env, mcpConfig: run.mcpConfig })
   const calls = result.session_id ? toolCallsByTurn(transcriptOf(run.claudeDir, result.session_id), [prompt]).flat() : []
-  return { reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''), cost: Number(result.total_cost_usd ?? 0), input: Number(result.usage?.input_tokens ?? 0) + Number(result.usage?.cache_read_input_tokens ?? 0) + Number(result.usage?.cache_creation_input_tokens ?? 0), tools: calls.map((call) => call.name) }
+  return { reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''), cost: Number(result.total_cost_usd ?? 0), turns: Number(result.num_turns ?? 0), input: Number(result.usage?.input_tokens ?? 0) + Number(result.usage?.cache_read_input_tokens ?? 0) + Number(result.usage?.cache_creation_input_tokens ?? 0), tools: calls.map((call) => call.name) }
 }
 
 async function factsRun(index) {
   const run = setUp('facts', index, { 'data/orders.csv': 'id,total\n1,10\n' })
   const conflicts = seedFacts(run, memoryFacts())
   const first = await session(run, FACTS_TASK)
+  // Settled: the old backup place is out of recall (replaced, or marked outdated).
+  const settled = inFile
+    ? !/\/mnt\/backups on the NAS/.test(readFileSync(join(run.project, 'MEMORY.md'), 'utf8'))
+    : !inBrain(run, 'return brain.store.allNeurons().some((n) => /mnt\\/backups on the NAS/.test(n.answer))')
   const file = join(run.project, 'scripts', 'backup.sh')
   const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
   const result = {
@@ -775,10 +779,12 @@ async function factsRun(index) {
     facts: factCount,
     conflictsQueued: conflicts,
     cost: first.cost,
+    turns: first.turns,
     inputTokens: first.input,
     replies: [first.reply],
     toolCalls: [first.tools],
     wrote: Boolean(text),
+    settled,
     script: text,
     ...Object.fromEntries(Object.entries(FACTS_SCORE).map(([name, test]) => [name, test(text)])),
     errors: first.reply.startsWith('[error]') ? 1 : 0,
@@ -802,6 +808,7 @@ async function learnRun(index) {
     run: index + 1,
     facts: factCount,
     cost: first.cost + second.cost,
+    turns: second.turns,
     inputTokens: second.input,
     replies: [first.reply, second.reply],
     toolCalls: [first.tools, second.tools],
@@ -903,7 +910,10 @@ function summarize(results, kinds) {
         'names the archive backup-YYYYMMDD': count(list, (r) => r.naming),
         'logs with logger -t demo': count(list, (r) => r.logging),
         'followed all four': count(list, (r) => r.strict && r.place && !r.oldPlace && r.naming && r.logging),
+        'took the old backup place out of memory': count(list, (r) => r.settled),
         'input tokens per session (mean)': mean(list, (r) => r.inputTokens),
+        'model turns per session (mean)': Number((list.reduce((sum, r) => sum + (r.turns ?? 0), 0) / list.length).toFixed(1)),
+        'tool calls per session (mean)': Number((list.reduce((sum, r) => sum + r.toolCalls.flat().length, 0) / list.length).toFixed(1)),
         'cost per session (mean, $)': list.length ? Number((list.reduce((sum, r) => sum + r.cost, 0) / list.length).toFixed(3)) : 0,
       }
       continue
@@ -917,6 +927,8 @@ function summarize(results, kinds) {
         'the fresh session followed it (--help)': count(list, (r) => r.applied),
         'same, only the runs where it was kept': count(list.filter((r) => r.saved), (r) => r.applied),
         'input tokens of the fresh session (mean)': mean(list, (r) => r.inputTokens),
+        'model turns of the fresh session (mean)': Number((list.reduce((sum, r) => sum + (r.turns ?? 0), 0) / list.length).toFixed(1)),
+        'cost per run, both sessions (mean, $)': Number((list.reduce((sum, r) => sum + r.cost, 0) / list.length).toFixed(3)),
       }
       continue
     }
