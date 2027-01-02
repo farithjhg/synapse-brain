@@ -50,12 +50,13 @@ function nameTokens(question) {
 const ASKING = new Set([...wordTokens('where who whom whose when what which how', { spanish: false }), ...wordTokens('dónde donde quién quien quiénes cuándo cuando qué cuál cuáles cómo cuánto cuánta cuántos cuántas', { spanish: true })])
 
 // "Which platform do we deploy to?" asks what "Where is the app deployed?" asks.
-const compatible = (a, b) => a === b || (a === 'what' && b === 'where') || (a === 'where' && b === 'what')
+export const compatible = (a, b) => a === b || (a === 'what' && b === 'where') || (a === 'where' && b === 'what')
 
 const KINDS = [
   ['where', words('where|dónde|donde')],
   ['who', words('who|whom|whose|quién|quien|quiénes')],
-  ['when', words('when|cuándo|cuando')],
+  // "What time is the standup?" asks what "When is the standup?" asks.
+  ['when', words('when|cuándo|cuando|what time|what day|what date|a qué hora|qué día')],
   ['how-many', words('how many|how much|cuánt[oa]s?')],
   ['how', words('how|cómo')],
   ['what', words('what|which|qué|cuál|cuáles')],

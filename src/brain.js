@@ -36,7 +36,7 @@ import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, 
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
 import { gitBranch, projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
-import { findSuperseded } from './supersede.js'
+import { compatible, findSuperseded, questionKind } from './supersede.js'
 import { addHint, hintReport, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
@@ -100,6 +100,42 @@ function distinctWords(text, other) {
  */
 export function questionsConflict(a, b) {
   return distinctWords(a, b).length > 0 && distinctWords(b, a).length > 0
+}
+
+/** A question's words in order, lowercased, accents and a possessive "'s" dropped. */
+function wordSequence(text) {
+  return normalizeText(text)
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/'s\b/g, '')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+}
+
+/**
+ * Parallel facts: the same question about different things, one slot swapped
+ * ("Who owns the billing service?" and "Who owns the search service?"). They
+ * are never one fact, so they need no review. A paraphrase ("Which editor does
+ * the user prefer?", "What is the user's favorite code editor?") is not parallel.
+ */
+export function parallelQuestions(a, b) {
+  const x = wordSequence(a)
+  const y = wordSequence(b)
+  let prefix = 0
+  while (prefix < x.length && prefix < y.length && x[prefix] === y[prefix]) prefix += 1
+  let suffix = 0
+  while (suffix < x.length - prefix && suffix < y.length - prefix && x[x.length - 1 - suffix] === y[y.length - 1 - suffix]) suffix += 1
+  const slotX = x.length - prefix - suffix
+  const slotY = y.length - prefix - suffix
+  const shared = prefix + suffix
+  return slotX >= 1 && slotY >= 1 && slotX <= 3 && slotY <= 3 && shared >= 2 && shared >= Math.max(x.length, y.length) / 2
+}
+
+/** The two questions ask different kinds of thing: who and which port, where and who. */
+function asksOtherKind(a, b) {
+  const x = questionKind(a)
+  const y = questionKind(b)
+  return Boolean(x && y && !compatible(x, y))
 }
 
 function pairKey(a, b) {
@@ -1931,10 +1967,14 @@ export class Brain {
 
     const links = []
     let lookalike = null
+    // The same question about something else, or another question about the
+    // same thing ("Who owns it?", "Which port does it use?"), is a fact of its
+    // own: linked, with no review or note.
+    const parallel = distinctFact && (parallelQuestions(question, best.question) || asksOtherKind(question, best.question))
     if (distinctFact) {
       const synapse = this._link(neuron.id, best.id, 'similar-to', 0.5, now)
       if (synapse) links.push({ toId: best.id, weight: Number(synapse.weight.toFixed(3)), relation: 'similar-to' })
-      if (policy(this.config, 'lookalikes') === 'review') {
+      if (!parallel && policy(this.config, 'lookalikes') === 'review') {
         lookalike = propose(this.store, {
           kind: 'lookalike',
           neuronId: neuron.id,
@@ -1984,7 +2024,8 @@ export class Brain {
             ...this._reviewNote(mayReplace),
           }
         : {}),
-      ...(distinctFact
+      ...(distinctFact && parallel ? { similarTo: best.id } : {}),
+      ...(distinctFact && !parallel
         ? {
             similarTo: best.id,
             note: 'A similar question with a different answer exists; it was kept as a separate fact instead of being overwritten.',
