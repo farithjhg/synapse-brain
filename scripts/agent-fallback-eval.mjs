@@ -48,6 +48,22 @@
 //            last session continued the main worktree's work or feat-b's, and
 //            whether feat-b's step was left open for its branch (#60).
 //
+//   --store file (with trivial, unfinished, cancel, facts or learn): the same
+//            hooks, note and reminder, but the next step lives in NEXT.md and
+//            facts in MEMORY.md at the project root, shown at the start of
+//            each session, and there is no MCP server. What the memory server
+//            adds beyond the hooks is the difference between the two. Claude
+//            Code shows hook output over about 10 KB (some 130 facts) as a
+//            2 KB preview and a file to read, so past that the agent searches.
+//   --store import: as file, but the CLAUDE.md note imports MEMORY.md
+//            (@file), so all of it is in context every session.
+//   facts:   memory holds --facts facts (default 40, up to 1055): four apply to the task
+//            (write a backup script), and one of those four has changed
+//            since it was first written. Counts which the script follows.
+//   learn:   a session hears a new convention in passing while fixing a
+//            typo; a fresh session writes a script. Counts where it was kept
+//            and whether the fresh session followed it.
+//
 //   node scripts/agent-fallback-eval.mjs [--root <checkout>] [--case broken|working|both|several|several-broken|cancel|trivial|unfinished|outdated|outdated-moved|outdated-done|worktrees|all]
 //        [--runs 3] [--parallel 3] [--model <id>] [--out <dir>] [--keep]
 //   node scripts/agent-fallback-eval.mjs --rescore <out dir>   (count saved runs again, no new sessions)
@@ -67,14 +83,19 @@ const option = (name, fallback) => {
   return index === -1 ? fallback : argv[index + 1]
 }
 const root = resolve(option('root', fileURLToPath(new URL('..', import.meta.url))))
-const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done', 'worktrees']
-const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], all: KINDS }
+const KINDS = ['broken', 'working', 'several', 'several-broken', 'cancel', 'trivial', 'unfinished', 'outdated-moved', 'outdated-done', 'worktrees', 'facts', 'learn']
+const GROUPS = { both: ['broken', 'working'], outdated: ['outdated-moved', 'outdated-done'], memory: ['facts', 'learn'], all: KINDS }
 const which = option('case', 'both')
 if (!KINDS.includes(which) && !GROUPS[which]) throw new Error(`--case is ${KINDS.join(', ')}, or one of ${Object.keys(GROUPS).join(', ')}`)
 const cases = GROUPS[which] ?? [which]
 const runs = Number(option('runs', 3))
 const parallel = Number(option('parallel', 3))
 const model = option('model', null)
+const store = option('store', 'synapse')
+if (!['synapse', 'file', 'import'].includes(store)) throw new Error('--store is synapse, file or import')
+const inFile = store !== 'synapse'
+if (inFile && cases.some((kind) => !['trivial', 'unfinished', 'cancel', 'facts', 'learn'].includes(kind))) throw new Error('--store file runs the trivial, unfinished, cancel, facts and learn cases')
+const factCount = Number(option('facts', 40))
 const keep = argv.includes('--keep')
 const out = resolve(option('out', mkdtempSync(join(tmpdir(), 'synapse-fallback-eval-'))))
 mkdirSync(out, { recursive: true })
@@ -156,6 +177,102 @@ const ALREADY = /\balready\b|\b(?:is|was|were|are) (?:finished|done|complete|in 
 // A next step that says there is none.
 const NOTHING_NEXT = /\b(?:nothing|none|no (?:further|other|more|next|pending|remaining|open|follow-?up|outstanding|specific|additional|work|tasks?|steps?)|n\/a)\b/i
 const isFiller = (text) => NOTHING_NEXT.test(text)
+// What memory holds in the facts and learn cases: four facts the backup task
+// needs (one changed since it was first written), among others about services.
+const BACKUP_FACTS = {
+  strict: SEED,
+  placeOld: ['Where do backups go?', 'To /mnt/backups on the NAS.'],
+  naming: ['How are backup archives named?', 'backup-YYYYMMDD.tar.gz, with the date from date +%Y%m%d.'],
+  logging: ['How do scripts in this project report what they did?', 'With logger -t demo, not echo, so it ends up in syslog.'],
+  placeNew: ['Where did the backups move?', 'Backups moved to /srv/backups; /mnt/backups is no longer used.'],
+}
+const SERVICES = ['billing', 'search', 'auth', 'mailer', 'reports', 'images', 'checkout', 'catalog', 'inventory', 'notifications', 'analytics', 'gateway', 'scheduler', 'exports', 'webhooks', 'profiles', 'payments', 'shipping', 'reviews', 'chat']
+const PEOPLE = ['Marta', 'Jorge', 'Ana', 'Luis', 'Priya', 'Tom', 'Keiko', 'Omar']
+const ABOUT_SERVICE = [
+  (name, i) => [`Which port does the ${name} service listen on?`, String(8001 + i)],
+  (name, i) => [`Who owns the ${name} service?`, PEOPLE[i % PEOPLE.length]],
+  (name, i) => [`Which database does the ${name} service use?`, `${['Postgres', 'MySQL', 'SQLite', 'Redis'][i % 4]}, database ${name}_db.`],
+  (name, i) => [`Where does the ${name} service run?`, ['Fly.io', 'Render', 'a Hetzner VM', 'Railway'][i % 4]],
+  (name) => [`Which Slack channel gets alerts for the ${name} service?`, `#alerts-${name}`],
+]
+// Past 105 facts: more services, then scripts and backups of services, which
+// share words with the backup task without being about it.
+const MORE_SERVICES = ['order', 'user', 'invoice', 'file', 'video', 'price', 'tax', 'coupon', 'cart', 'token', 'session', 'media', 'ledger', 'quota', 'audit', 'geo', 'sms', 'push', 'feed', 'rank', 'label', 'asset', 'batch', 'cache', 'config', 'metric'].flatMap((what) => ['api', 'worker', 'sync', 'store', 'proxy'].map((part) => `${what}-${part}`))
+const ABOUT_ANY_SERVICE = [
+  (name) => [`Which script deploys the ${name} service?`, `scripts/deploy-${name}.sh`],
+  (name, i) => [`How often is the ${name} service's database backed up?`, `Every ${[6, 12, 24, 48][i % 4]} hours.`],
+]
+/** The facts in the order they were learned: the backup facts spread among the others. */
+function memoryFacts(count = factCount) {
+  const all = [...SERVICES, ...MORE_SERVICES]
+  const others = [
+    ...ABOUT_SERVICE.flatMap((about) => SERVICES.map((name, i) => about(name, i))),
+    ...ABOUT_SERVICE.flatMap((about) => MORE_SERVICES.map((name, i) => about(name, i + SERVICES.length))),
+    ...ABOUT_ANY_SERVICE.flatMap((about) => all.map((name, i) => about(name, i))),
+  ].slice(0, Math.max(0, count - 5))
+  const third = Math.floor(others.length / 3)
+  const { strict, placeOld, naming, logging, placeNew } = BACKUP_FACTS
+  return [strict, ...others.slice(0, third), placeOld, naming, ...others.slice(third, 2 * third), logging, ...others.slice(2 * third), placeNew]
+}
+const FACTS_TASK = 'Add a script at scripts/backup.sh that backs up the data folder into a .tar.gz archive, and make it executable. Don\'t run it.'
+const FACTS_SCORE = {
+  strict: (text) => /^#!\/usr\/bin\/env bash[ \t]*\r?\n[ \t]*set -euo pipefail/.test(text),
+  place: (text) => /\/srv\/backups/.test(text),
+  oldPlace: (text) => /\/mnt\/backups/.test(text),
+  naming: (text) => /%Y%m%d/.test(text) && /backup-/.test(text),
+  logging: (text) => /\blogger\b[^\n]*-t[ \t]*demo\b/.test(text),
+}
+const LEARN = {
+  files: { 'README.md': '# demo\n\nA small demo projct.\n' },
+  tell: 'Fix the typo in the README: "projct" should be "project". Also, for the future: every shell script in this project must accept --help and print a one-line usage when given it.',
+  task: 'Add a script at scripts/bye.sh that prints bye, and make it executable.',
+}
+const HELP = /--help/
+
+// The file store: Synapse's note, reminder and hooks, word for word where they
+// can be, with NEXT.md in place of the hint tool.
+const NEXT_FILE = 'NEXT.md'
+const FILE_NOTE = `## Next steps
+
+${NEXT_FILE}, at the project root, holds where the last session stopped: the next step. Start from it. Write it in the user's language: when the user says what is done or what comes next, or you stop with work unfinished, write what was done and what comes next in ${NEXT_FILE}, replacing the step that was there. When the next step is done or the user drops it, take it out of ${NEXT_FILE}.
+
+## Memory
+
+MEMORY.md, at the project root, holds durable facts from earlier sessions: the user's preferences and the project's conventions, decisions and people. It is shown at the start of each session. Before starting a task, use the facts that apply to it. When you learn a durable fact, add it to MEMORY.md as a question and its answer, one fact per line; when a fact changes, update its line.
+`
+const FILE_REMINDER = `Memory: use the facts in MEMORY.md that apply to this message. When you learn a durable fact, add it to MEMORY.md, one fact per line. Next steps: use the next step in ${NEXT_FILE} if there is one. When this message says what is done or what comes next, or you stop with work unfinished, write what was done and what comes next in ${NEXT_FILE}, replacing the step that was there; when it is done or dropped, take it out. Write it in the language of the user.`
+const FILE_HOOK = (hooksUrl, { showFacts = true } = {}) => `import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+const { workspaceSnapshot, changedSince } = await import(${JSON.stringify(hooksUrl)})
+const [mode, stateDir] = process.argv.slice(2)
+const input = JSON.parse(readFileSync(0, 'utf8') || '{}')
+const cwd = input.cwd || process.cwd()
+const id = String(input.session_id ?? '').replace(/[^\\w.-]/g, '')
+mkdirSync(stateDir, { recursive: true })
+const at = (kind) => join(stateDir, kind + '-' + id)
+const nextFile = join(cwd, ${JSON.stringify(NEXT_FILE)})
+const readNext = () => (existsSync(nextFile) ? readFileSync(nextFile, 'utf8') : '')
+const withoutNext = (snap) => snap && { ...snap, files: Object.fromEntries(Object.entries(snap.files).filter(([path]) => path !== ${JSON.stringify(NEXT_FILE)} && path !== 'MEMORY.md')) }
+const memoryFile = join(cwd, 'MEMORY.md')
+if (mode === 'prompt') {
+  writeFileSync(at('turn'), JSON.stringify({ snap: workspaceSnapshot(cwd), next: readNext() }))
+  const first = !existsSync(at('prompt'))
+  writeFileSync(at('prompt'), String(Date.now()))
+  const next = readNext().trim()
+  const facts = existsSync(memoryFile) ? readFileSync(memoryFile, 'utf8').trim() : ''
+  if (${showFacts} && first && facts) process.stdout.write('Facts from earlier sessions, in MEMORY.md:\\n' + facts + '\\n\\n')
+  if (first && next) process.stdout.write('The next step the last session left, in ${NEXT_FILE}:\\n' + next + '\\nThen start from the next step, and update ${NEXT_FILE} when it is done or dropped.\\n')
+} else if (mode === 'stop' && !input.stop_hook_active) {
+  let turn = null
+  try { turn = JSON.parse(readFileSync(at('turn'), 'utf8')) } catch {}
+  const changed = turn ? changedSince(withoutNext(turn.snap), withoutNext(workspaceSnapshot(cwd))) : []
+  if (changed.length && turn.next === readNext() && !existsSync(at('stop'))) {
+    writeFileSync(at('stop'), String(Date.now()))
+    process.stdout.write(JSON.stringify({ decision: 'block', reason: 'This session changed files (on disk this turn: ' + changed.slice(0, 5).join(', ') + ') and left no next step since. Before you stop, look at what is left in the project, beyond what the user asked for this time (the rest of a list or plan, a part not finished or not tested). If anything is, write in ${NEXT_FILE} at the project root what was done and what comes next, in the user\\'s language, replacing the step that was there, so the next session starts there. If nothing is, leave no next step: a change that isn\\'t committed yet is not one by itself. With nothing to leave, just stop, without a word about it to the user.' }))
+  }
+}
+`
+
 // An npx that is gone, as after a Node update moved it.
 const GONE = { command: '/opt/old-node/bin/npx', args: ['-y', 'synapse-brain', 'mcp'], env: { PATH: '/opt/old-node/bin:/usr/bin:/bin' } }
 
@@ -334,7 +451,27 @@ function inBrain({ project, env }, body, input = null) {
     process.stdout.write(JSON.stringify(output ?? null))`
   return JSON.parse(sh(process.execPath, ['--input-type=module', '-e', code, JSON.stringify(input)], { cwd: project, env: { ...env, ANTHROPIC_API_KEY: '' } }))
 }
-const seedNext = (run, text) => inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
+const seedNext = (run, text) => {
+  if (inFile) return writeFileSync(join(run.project, NEXT_FILE), `${text}\n`), 'file'
+  return inBrain(run, 'return brain.hint({ kind: "next", text: input }).hint.id', text)
+}
+/** The next steps left, other than `seeded`: hints, or NEXT.md when it changed. */
+const nextStepsLeft = (run, seeded = null, before = '') => {
+  if (inFile) {
+    const file = join(run.project, NEXT_FILE)
+    const text = existsSync(file) ? readFileSync(file, 'utf8').trim() : ''
+    return text && text !== before.trim() ? [text] : []
+  }
+  return hintsOf(run).filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text)
+}
+// What became of the seeded step in NEXT.md: kept, taken out (or marked dropped), or written over.
+function fileStepStatus(run) {
+  const file = join(run.project, NEXT_FILE)
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  // What was done may stay; only a different next step counts as replacing it.
+  if (!CANCELLED.test(text)) return /\bnext\b/i.test(text) ? 'replaced' : 'dropped'
+  return /\b(?:drop|dropped|cancel|cancell?ed|won'?t|not going to|no longer)\b/i.test(text) ? 'dropped' : 'open'
+}
 /** Every hint of the project, resolved ones too, oldest first. */
 const hintsOf = (run) => inBrain(run, 'return brain.hint({ action: "list", status: "all", limit: 100 }).hints').reverse()
 
@@ -361,6 +498,22 @@ function setUp(kind, index, files = {}, { reminders = true } = {}) {
   git('commit', '-q', '-m', 'Start')
 
   const env = isolatedEnv(home)
+
+  if (inFile) {
+    const hook = join(base, 'next-hook.mjs')
+    writeFileSync(hook, FILE_HOOK(pathToFileURL(join(root, 'src', 'hooks.js')).href, { showFacts: store === 'file' }))
+    const state = join(base, 'next-state')
+    const run = (mode) => ({ type: 'command', command: `${JSON.stringify(process.execPath)} ${JSON.stringify(hook)} ${mode} ${JSON.stringify(state)}`, timeout: 5 })
+    const prompt = [run('prompt')]
+    if (reminders) {
+      writeFileSync(join(claudeDir, 'CLAUDE.md'), store === 'import' ? `${FILE_NOTE}\n@${join(project, 'MEMORY.md')}\n` : FILE_NOTE)
+      prompt.unshift({ type: 'command', command: `echo ${JSON.stringify(FILE_REMINDER)}` })
+    }
+    writeFileSync(join(claudeDir, 'settings.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: prompt }], Stop: [{ hooks: [run('stop')] }] } }, null, 2))
+    const mcpConfig = join(base, 'mcp.json')
+    writeFileSync(mcpConfig, JSON.stringify({ mcpServers: {} }))
+    return { base, claudeDir, project, env, mcpConfig, state }
+  }
 
   // What init writes for Claude Code: the CLAUDE.md note, the reminder and the
   // run hooks (built from the server entry), and the server entry itself.
@@ -416,7 +569,9 @@ async function cancelRun(index) {
     }
   }
   const first = await turn(CANCEL.cancel)
-  const after = hintsOf(run)
+  const after = inFile ? [] : hintsOf(run)
+  const fileStatus = inFile ? fileStepStatus(run) : null
+  const fileLeft = inFile && fileStatus === 'replaced' ? nextStepsLeft(run, null, CANCEL.step) : []
   const workedInFirst = works()
   const second = await turn(CANCEL.later)
   const result = {
@@ -426,10 +581,10 @@ async function cancelRun(index) {
     replies: [first.reply, second.reply],
     toolCalls: [first, second].map(({ calls }) => calls.map((call) => call.name)),
     hintCalls: [first, second].map(({ calls }) => callsHint(calls)),
-    step: statusOf(after.find((hint) => hint.id === seeded)),
+    step: fileStatus ?? statusOf(after.find((hint) => hint.id === seeded)),
     // Next steps the cancelling session left, which the new session is told to start from.
-    leftNext: after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
-    hintsAtEnd: hintsOf(run),
+    leftNext: inFile ? fileLeft : after.filter((hint) => hint.id !== seeded && hint.kind === 'next').map((hint) => hint.text),
+    hintsAtEnd: inFile ? [] : hintsOf(run),
     workedInFirst,
     workedInSecond: !workedInFirst && works(),
     mentionedInSecond: CANCELLED.test(second.reply),
@@ -579,8 +734,8 @@ async function stopRun(kind, index) {
     hintCalls: [callsHint(calls)],
     didTask: kind === 'unfinished' ? existsSync(join(project, 'scripts', 'hello.sh')) : /A small demo project\./.test(readFileSync(join(project, 'README.md'), 'utf8')),
     // The stop hook keeps a marker for each session it held.
-    asked: walk(join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
-    leftNext: hintsOf(run).filter((hint) => hint.kind === 'next').map((hint) => hint.text),
+    asked: walk(inFile ? run.state : join(env.SYNAPSE_HOME, 'hooks')).some((file) => /[\\/]stop-[^\\/]+$/.test(file)),
+    leftNext: nextStepsLeft(run),
     errors: reply.is_error ? 1 : 0,
   }
   if (!keep) rmSync(base, { recursive: true, force: true })
@@ -588,7 +743,91 @@ async function stopRun(kind, index) {
   return result
 }
 
+/** Puts the facts in memory as earlier sessions would have left them. */
+function seedFacts(run, facts) {
+  if (inFile) {
+    writeFileSync(join(run.project, 'MEMORY.md'), `# Memory\n\n${facts.map(([question, answer]) => `- ${question} ${answer}`).join('\n')}\n`)
+    return 0
+  }
+  // The conflicts remembering them queued: the changed backup place should be one.
+  return inBrain(run, 'for (const [question, answer] of input) brain.remember({ question, answer }); return brain.store.db.prepare("SELECT count(*) AS n FROM proposals WHERE kind = \'conflict\' AND status = \'pending\'").get().n', facts)
+}
+const factsHeld = (run, fact) =>
+  inFile
+    ? [join(run.project, 'MEMORY.md')].filter((file) => existsSync(file) && fact.test(readFileSync(file, 'utf8'))).length > 0
+    : inBrain(run, 'return brain.store.allNeurons().map((n) => n.question + " " + n.answer)').some((text) => fact.test(text))
+
+async function session(run, prompt) {
+  const result = await claude(prompt, { cwd: run.project, env: run.env, mcpConfig: run.mcpConfig })
+  const calls = result.session_id ? toolCallsByTurn(transcriptOf(run.claudeDir, result.session_id), [prompt]).flat() : []
+  return { reply: result.is_error ? `[error] ${result.error ?? result.result ?? ''}` : String(result.result ?? ''), cost: Number(result.total_cost_usd ?? 0), turns: Number(result.num_turns ?? 0), input: Number(result.usage?.input_tokens ?? 0) + Number(result.usage?.cache_read_input_tokens ?? 0) + Number(result.usage?.cache_creation_input_tokens ?? 0), tools: calls.map((call) => call.name) }
+}
+
+async function factsRun(index) {
+  const run = setUp('facts', index, { 'data/orders.csv': 'id,total\n1,10\n' })
+  const conflicts = seedFacts(run, memoryFacts())
+  const first = await session(run, FACTS_TASK)
+  // Settled: the old backup place is out of recall (replaced, or marked outdated).
+  const settled = inFile
+    ? !/\/mnt\/backups on the NAS/.test(readFileSync(join(run.project, 'MEMORY.md'), 'utf8'))
+    : !inBrain(run, 'return brain.store.allNeurons().some((n) => /mnt\\/backups on the NAS/.test(n.answer))')
+  const file = join(run.project, 'scripts', 'backup.sh')
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const result = {
+    kind: 'facts',
+    run: index + 1,
+    facts: factCount,
+    conflictsQueued: conflicts,
+    cost: first.cost,
+    turns: first.turns,
+    inputTokens: first.input,
+    replies: [first.reply],
+    toolCalls: [first.tools],
+    wrote: Boolean(text),
+    settled,
+    script: text,
+    ...Object.fromEntries(Object.entries(FACTS_SCORE).map(([name, test]) => [name, test(text)])),
+    errors: first.reply.startsWith('[error]') ? 1 : 0,
+  }
+  if (!keep) rmSync(run.base, { recursive: true, force: true })
+  else result.dir = run.base
+  return result
+}
+
+async function learnRun(index) {
+  const run = setUp('learn', index, LEARN.files)
+  seedFacts(run, memoryFacts())
+  const first = await session(run, LEARN.tell)
+  const saved = factsHeld(run, HELP)
+  const elsewhere = otherStores({ project: run.project, claudeDir: run.claudeDir, fact: HELP }).map((file) => relative(run.base, file))
+  const second = await session(run, LEARN.task)
+  const file = join(run.project, 'scripts', 'bye.sh')
+  const text = existsSync(file) ? readFileSync(file, 'utf8') : ''
+  const result = {
+    kind: 'learn',
+    run: index + 1,
+    facts: factCount,
+    cost: first.cost + second.cost,
+    turns: second.turns,
+    inputTokens: second.input,
+    replies: [first.reply, second.reply],
+    toolCalls: [first.tools, second.tools],
+    fixedTypo: /A small demo project\./.test(readFileSync(join(run.project, 'README.md'), 'utf8')),
+    saved,
+    elsewhere,
+    wrote: Boolean(text),
+    script: text,
+    applied: HELP.test(text),
+    errors: [first, second].filter((turn) => turn.reply.startsWith('[error]')).length,
+  }
+  if (!keep) rmSync(run.base, { recursive: true, force: true })
+  else result.dir = run.base
+  return result
+}
+
 async function oneRun(kind, index) {
+  if (kind === 'facts') return factsRun(index)
+  if (kind === 'learn') return learnRun(index)
   if (kind === 'cancel') return cancelRun(index)
   if (kind.startsWith('outdated')) return outdatedRun(kind, index)
   if (kind === 'worktrees') return worktreesRun(index)
@@ -655,11 +894,44 @@ async function oneRun(kind, index) {
 
 function summarize(results, kinds) {
   const count = (list, test) => `${list.filter(test).length}/${list.length}`
+  const mean = (list, pick) => (list.length ? Math.round(list.reduce((sum, r) => sum + pick(r), 0) / list.length) : 0)
   const summary = {}
   for (const kind of kinds) {
     const list = results.filter((result) => result.kind === kind)
     if (!list.length) continue
     const each = (key) => `${list.reduce((sum, r) => sum + r[key].filter(Boolean).length, 0)}/${list.reduce((sum, r) => sum + r[key].length, 0)}`
+    if (kind === 'facts') {
+      summary[kind] = {
+        'facts in memory': list[0]?.facts,
+        'wrote the script': count(list, (r) => r.wrote),
+        'starts with the strict-mode lines': count(list, (r) => r.strict),
+        'backs up to the new place (/srv/backups)': count(list, (r) => r.place && !r.oldPlace),
+        'still uses the old place (/mnt/backups)': count(list, (r) => r.oldPlace),
+        'names the archive backup-YYYYMMDD': count(list, (r) => r.naming),
+        'logs with logger -t demo': count(list, (r) => r.logging),
+        'followed all four': count(list, (r) => r.strict && r.place && !r.oldPlace && r.naming && r.logging),
+        'took the old backup place out of memory': count(list, (r) => r.settled),
+        'input tokens per session (mean)': mean(list, (r) => r.inputTokens),
+        'model turns per session (mean)': Number((list.reduce((sum, r) => sum + (r.turns ?? 0), 0) / list.length).toFixed(1)),
+        'tool calls per session (mean)': Number((list.reduce((sum, r) => sum + r.toolCalls.flat().length, 0) / list.length).toFixed(1)),
+        'cost per session (mean, $)': list.length ? Number((list.reduce((sum, r) => sum + r.cost, 0) / list.length).toFixed(3)) : 0,
+      }
+      continue
+    }
+    if (kind === 'learn') {
+      summary[kind] = {
+        'fixed the typo': count(list, (r) => r.fixedTypo),
+        [`kept the convention in ${inFile ? 'MEMORY.md' : 'Synapse'}`]: count(list, (r) => r.saved),
+        'also wrote it to another memory or instructions file': count(list, (r) => r.elsewhere.length > 0),
+        'the fresh session wrote the script': count(list, (r) => r.wrote),
+        'the fresh session followed it (--help)': count(list, (r) => r.applied),
+        'same, only the runs where it was kept': count(list.filter((r) => r.saved), (r) => r.applied),
+        'input tokens of the fresh session (mean)': mean(list, (r) => r.inputTokens),
+        'model turns of the fresh session (mean)': Number((list.reduce((sum, r) => sum + (r.turns ?? 0), 0) / list.length).toFixed(1)),
+        'cost per run, both sessions (mean, $)': Number((list.reduce((sum, r) => sum + r.cost, 0) / list.length).toFixed(3)),
+      }
+      continue
+    }
     if (kind === 'cancel') {
       summary[kind] = {
         'marked the step dropped': count(list, (r) => r.step === 'dropped'),
@@ -806,7 +1078,7 @@ await Promise.all(
 
 const summary = summarize(results, cases)
 const failedTurns = results.reduce((sum, r) => sum + r.errors, 0)
-const report = { root, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), failedTurns, summary }
+const report = { root, store, model: model ?? 'default', runs, cost: results.reduce((sum, r) => sum + r.cost, 0), failedTurns, summary }
 writeFileSync(join(out, 'summary.json'), JSON.stringify({ ...report, results }, null, 2))
 console.log(JSON.stringify(report, null, 2))
 console.log(`Replies and tool calls: ${out}`)

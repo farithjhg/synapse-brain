@@ -88,7 +88,7 @@ export function formatPromptContext(result, { tool = (verb) => `mcp__synapse__${
   for (const hint of result?.hints ?? []) lines.push(`- ${label[hint.kind] ?? hint.kind} (${hint.id}, ${hint.left}${hint.branch ? `, on branch ${hint.branch}` : ''}): ${hint.text}`)
   if (!lines.length) return ''
   const after = []
-  if (result?.source === 'memory') after.push(`call ${tool('feedback')} on a fact you use`)
+  if (result?.source === 'memory') after.push(`if a fact turns out wrong or outdated, call ${tool('feedback')} with that verdict`)
   if (result?.hints?.length) after.push(`start from the next step, mention ideas to the user rather than acting on them, and call ${tool('hint')} resolve when one is done, adopted or dropped`)
   return [`Synapse memory has this for the message (hints are suggestions, not facts):`, ...lines, after.length ? `Then ${after.join('; ')}.` : ''].filter(Boolean).join('\n')
 }

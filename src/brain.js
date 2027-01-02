@@ -36,7 +36,7 @@ import { EDITABLE, POLICY_VALUES, configVersion, readConfigFile, validatePatch, 
 import { Embedder, VectorIndex, cosine, factText, textHash } from './embedder.js'
 import { gitBranch, projectLabel, resolveProject } from './project.js'
 import { dirname } from 'node:path'
-import { findSuperseded } from './supersede.js'
+import { compatible, findSuperseded, questionKind } from './supersede.js'
 import { addHint, hintReport, hintsForRecall, listHints, resolveHint } from './hints.js'
 import { addRule, globalRuleMirrors, globalRulesFile, hasRule, isTemporaryFolder, removeRule, rulesFileFor, temporaryRoots } from './rules.js'
 import { maskKey, readSavedKey, removeSavedKey, saveKey, savedKeyVersion, validateKey, verifyKey } from './credentials.js'
@@ -100,6 +100,42 @@ function distinctWords(text, other) {
  */
 export function questionsConflict(a, b) {
   return distinctWords(a, b).length > 0 && distinctWords(b, a).length > 0
+}
+
+/** A question's words in order, lowercased, accents and a possessive "'s" dropped. */
+function wordSequence(text) {
+  return normalizeText(text)
+    .normalize('NFKD')
+    .replace(/\p{M}/gu, '')
+    .replace(/'s\b/g, '')
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean)
+}
+
+/**
+ * Parallel facts: the same question about different things, one slot swapped
+ * ("Who owns the billing service?" and "Who owns the search service?"). They
+ * are never one fact, so they need no review. A paraphrase ("Which editor does
+ * the user prefer?", "What is the user's favorite code editor?") is not parallel.
+ */
+export function parallelQuestions(a, b) {
+  const x = wordSequence(a)
+  const y = wordSequence(b)
+  let prefix = 0
+  while (prefix < x.length && prefix < y.length && x[prefix] === y[prefix]) prefix += 1
+  let suffix = 0
+  while (suffix < x.length - prefix && suffix < y.length - prefix && x[x.length - 1 - suffix] === y[y.length - 1 - suffix]) suffix += 1
+  const slotX = x.length - prefix - suffix
+  const slotY = y.length - prefix - suffix
+  const shared = prefix + suffix
+  return slotX >= 1 && slotY >= 1 && slotX <= 3 && slotY <= 3 && shared >= 2 && shared >= Math.max(x.length, y.length) / 2
+}
+
+/** The two questions ask different kinds of thing: who and which port, where and who. */
+function asksOtherKind(a, b) {
+  const x = questionKind(a)
+  const y = questionKind(b)
+  return Boolean(x && y && !compatible(x, y))
 }
 
 function pairKey(a, b) {
@@ -953,10 +989,22 @@ export class Brain {
     const listed = replacement
       ? [this._matchView({ neuron: replacement.newer, score: scores.get(replacement.newer.id) ?? 0 }), ...matches.filter((match) => match.id !== replacement.newer.id)]
       : matches
-    // "Check the matches" needs their answers; only for the close ones.
-    const shownMatches = uncertain
-      ? listed.map((match, index) => (index < 3 ? { ...match, answer: preview(snap.byId.get(match.id)?.answer ?? '', 400) } : match))
-      : matches
+    // The closest matches carry their answers, so the agent can use one that
+    // fits without recalling it again: the three closest when uncertain, and
+    // on a miss those within reach of the best. One that a newer fact may
+    // replace carries the newer fact too.
+    const top = listed[0]?.score ?? 0
+    const withAnswer = (match) => {
+      const neuron = snap.byId.get(match.id)
+      const newer = this._pendingReplacement(neuron, snap)?.newer
+      return {
+        ...match,
+        answer: preview(neuron?.answer ?? '', 400),
+        ...(newer && newer.id !== match.id ? { mayBeReplacedBy: { id: newer.id, question: newer.question, answer: preview(newer.answer, 400) } } : {}),
+      }
+    }
+    const shownMatches = listed.map((match, index) => (index < 3 && (uncertain || (top > 0 && match.score >= 0.6 * top)) ? withAnswer(match) : match))
+    const answered = shownMatches.some((match) => match.answer !== undefined)
     // Facts from other projects never answer here, but a close one is worth
     // pointing at: the agent can check whether it also holds in this project.
     const otherProjects = elsewhere
@@ -1092,6 +1140,8 @@ export class Brain {
         ? `Memory has nothing stored about "${swap.asked}". If no match really answers the question, answer from your own knowledge or ask the user.`
         : uncertain
         ? 'Memory has several close facts and none clearly wins. Look at matches; if one fits, use it, otherwise ask the user.'
+        : answered
+        ? 'Memory has no sure answer. The closest facts are in matches with their answers: use one only if it answers this. If a match may be replaced by a newer fact (mayBeReplacedBy) and the newer one holds, use it and settle it: remember the newer fact again with replaces set to the older id. Otherwise answer from your own knowledge or ask the user, and if the answer is a durable fact worth keeping, call remember with it.'
         : 'Memory does not know this. Answer from your own knowledge or ask the user. If the answer is a durable fact worth keeping (a preference, decision, convention or person), call remember with it.',
     }
   }
@@ -1931,10 +1981,14 @@ export class Brain {
 
     const links = []
     let lookalike = null
+    // The same question about something else, or another question about the
+    // same thing ("Who owns it?", "Which port does it use?"), is a fact of its
+    // own: linked, with no review or note.
+    const parallel = distinctFact && (parallelQuestions(question, best.question) || asksOtherKind(question, best.question))
     if (distinctFact) {
       const synapse = this._link(neuron.id, best.id, 'similar-to', 0.5, now)
       if (synapse) links.push({ toId: best.id, weight: Number(synapse.weight.toFixed(3)), relation: 'similar-to' })
-      if (policy(this.config, 'lookalikes') === 'review') {
+      if (!parallel && policy(this.config, 'lookalikes') === 'review') {
         lookalike = propose(this.store, {
           kind: 'lookalike',
           neuronId: neuron.id,
@@ -1984,7 +2038,8 @@ export class Brain {
             ...this._reviewNote(mayReplace),
           }
         : {}),
-      ...(distinctFact
+      ...(distinctFact && parallel ? { similarTo: best.id } : {}),
+      ...(distinctFact && !parallel
         ? {
             similarTo: best.id,
             note: 'A similar question with a different answer exists; it was kept as a separate fact instead of being overwritten.',

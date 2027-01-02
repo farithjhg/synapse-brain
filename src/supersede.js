@@ -29,16 +29,34 @@ const CHANGE_IN_QUESTION = words(`${CHANGED}|now|new|currently|these days|ahora|
 const DID_CHANGE = /(?<![\p{L}\p{N}])did\b[^?.!]*?(?<![\p{L}\p{N}])(?:move|relocate|switch|migrate|change)(?![\p{L}\p{N}])/iu
 const MOVE = words('mov(?:e|ed|es|ing)|relocat\\p{L}*|mud(?:ó|o|ado|amos|aron|é)')
 // Word tokens that only say "it changed": not the subject of either fact.
-const CHANGE_TOKENS = ['w:mov', 'w:relocat', 'w:switch', 'w:chang', 'w:migrat', 'w:replac', 'w:new', 'w:now', 'w:longer', 'w:anymor', 'w:instead', 'w:mud', 'w:cambi', 'w:ahora', 'w:nuev']
+const CHANGE_TOKENS = ['w:mov', 'w:relocat', 'w:switch', 'w:chang', 'w:migrat', 'w:replac', 'w:new', 'w:now', 'w:longer', 'w:anymor', 'w:instead', 'w:mud', 'w:cambi', 'w:ahor', 'w:nuev']
 // Where someone lives or is based: what a move replaces.
 const PLACE_TOKENS = ['w:liv', 'w:home', 'w:base', 'w:locat', 'w:resid', 'w:cit', 'w:address', 'w:stay', 'w:viv', 'w:ciudad', 'w:casa']
 
 const startsWithAny = (token, prefixes) => prefixes.some((prefix) => token.startsWith(prefix))
 
+/** Word tokens of the names in a question: capitalized words that don't start it ("Where does Luis live?" → Luis). */
+function nameTokens(question) {
+  const found = new Set()
+  const parts = String(question ?? '').replace(/^[\s¿¡"'(]+/u, '').split(/\s+/)
+  for (const part of parts.slice(1)) {
+    // A name, not an acronym: "Luis", not "API".
+    if (/^\p{Lu}\p{Ll}/u.test(part)) for (const token of wordTokens(part)) found.add(token)
+  }
+  return found
+}
+
+// Question words, in English and Spanish: how a question asks, never what it is about.
+const ASKING = new Set([...wordTokens('where who whom whose when what which how', { spanish: false }), ...wordTokens('dónde donde quién quien quiénes cuándo cuando qué cuál cuáles cómo cuánto cuánta cuántos cuántas', { spanish: true })])
+
+// "Which platform do we deploy to?" asks what "Where is the app deployed?" asks.
+export const compatible = (a, b) => a === b || (a === 'what' && b === 'where') || (a === 'where' && b === 'what')
+
 const KINDS = [
   ['where', words('where|dónde|donde')],
   ['who', words('who|whom|whose|quién|quien|quiénes')],
-  ['when', words('when|cuándo|cuando')],
+  // "What time is the standup?" asks what "When is the standup?" asks.
+  ['when', words('when|cuándo|cuando|what time|what day|what date|a qué hora|qué día')],
   ['how-many', words('how many|how much|cuánt[oa]s?')],
   ['how', words('how|cómo')],
   ['what', words('what|which|qué|cuál|cuáles')],
@@ -60,6 +78,7 @@ export function findSuperseded({ question, answer }, candidates) {
   const moves = MOVE.test(`${question} ${answer}`)
   const asked = questionKind(question)
   const subject = [...wordTokens(question)].filter((token) => !startsWithAny(token, CHANGE_TOKENS))
+  const names = nameTokens(question)
   const newAnswer = normalizeText(answer)
   const scored = []
   for (const neuron of candidates) {
@@ -68,14 +87,25 @@ export function findSuperseded({ question, answer }, candidates) {
     const oldWords = neuron.words ?? wordTokens(neuron.question)
     const shared = subject.filter((token) => oldWords.has(token))
     if (!shared.length) continue
+    // Each question is about something the other isn't ("Who reviews the
+    // design docs now?" against "Who reviews pull requests?"): two subjects
+    // that share a word, not one subject that changed.
+    const oldSubject = [...oldWords].filter((token) => !startsWithAny(token, CHANGE_TOKENS) && !ASKING.has(token))
+    const newOnly = subject.filter((token) => !ASKING.has(token) && !oldWords.has(token) && !wordTokens(neuron.answer).has(token))
+    const oldOnly = oldSubject.filter((token) => !subject.includes(token))
+    if (newOnly.length >= 2 && oldOnly.length >= 1) continue
     // "Luis moved to San Francisco (from New York)": the new answer names the old one.
     const namesOld = oldAnswer.length >= 3 && newAnswer.includes(oldAnswer)
     if (!changes && !namesOld) continue
     const kind = questionKind(neuron.question)
-    if (!namesOld && asked && kind && asked !== kind) continue
-    // A move replaces where someone lives, not where they work.
+    if (!namesOld && asked && kind && !compatible(asked, kind)) continue
+    // A shared name says it's the same person, not the same fact: then only a
+    // move replaces something, where that person lives. When the facts share
+    // the thing itself ("Where did we move deploys to?" and "Where is the app
+    // deployed?"), it changed.
     const place = [...oldWords].some((token) => startsWithAny(token, PLACE_TOKENS))
-    if (moves && !namesOld && !place) continue
+    const onlyNames = shared.every((token) => names.has(token) || nameTokens(neuron.question).has(token))
+    if (onlyNames && !namesOld && !(moves && place)) continue
     scored.push({ neuron, score: shared.length + (namesOld ? 2 : 0) + (moves && place ? 1 : 0) })
   }
   scored.sort((a, b) => b.score - a.score)

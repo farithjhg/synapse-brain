@@ -42,7 +42,7 @@ Hints (ideas, tips, next steps) sit next to the facts, for the agents that come 
 - next: what was done and what comes next, when the user says so or you stop with work unfinished. A new next closes the one before on the same git branch.
 Mention ideas to the user rather than acting on them. When a hint is adopted, dropped or done, call hint resolve; an adopted idea that became a decision is also worth remembering as a fact.
 
-After recall returns a fact, call feedback with its id: helpful (it was right and you used it; a fact you taught in this task doesn't count), wrong, outdated, or irrelevant (it may be right, but this task did not need it; that does not count against the fact). wrong and outdated take it out of recall at once. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
+When a recalled fact turns out wrong or outdated, call feedback with its id and that verdict: it takes the fact out of recall at once. helpful (it was right and you used it) and irrelevant (this task did not need it) are optional: recall already strengthens the facts it returns, so skip them when they would cost an extra step. Use search or traverse to browse, forget to delete a fact the user wants gone, and review for changes waiting for the user's decision.`
 
 const READ_ONLY_NOTE = `
 
@@ -222,7 +222,7 @@ const TOOLS = [
     name: 'feedback',
     title: 'Rate a recalled fact',
     description:
-      'Tell the memory whether a recalled fact helped. helpful strengthens it, once per use: not right after the fact was taught, and once per fact per hour (otherwise the result says it was not counted); wrong and outdated take it out of recall at once and keep it as history (a person can restore it from review); irrelevant says the fact was not what this task needed, and changes nothing about it.',
+      'Tell the memory when a recalled fact was wrong or outdated; helpful and irrelevant are optional. helpful strengthens it, once per use: not right after the fact was taught, and once per fact per hour (otherwise the result says it was not counted); wrong and outdated take it out of recall at once and keep it as history (a person can restore it from review); irrelevant says the fact was not what this task needed, and changes nothing about it.',
     inputSchema: {
       type: 'object',
       properties: {

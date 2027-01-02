@@ -5,7 +5,7 @@
  * repository there is no project and every fact is global.
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 const MAX_KEY = 200
 
@@ -97,13 +97,26 @@ export function normalizeRemote(url) {
 const pathKey = (path) => resolve(path).replace(/\\/g, '/').replace(/\/+$/, '').slice(0, MAX_KEY)
 
 /** The project key of a git repository root. */
+/**
+ * The main worktree of a linked one, so a repository with no remote is one
+ * project in all its worktrees: the folder holding the common ".git" the
+ * config file is in. Null when that isn't a ".git" folder (a submodule).
+ */
+function mainWorktree(root, config) {
+  if (!config) return null
+  const common = dirname(config)
+  if (basename(common) !== '.git') return null
+  const main = dirname(common)
+  return main === resolve(root) ? null : main
+}
+
 function keyOfRoot(root) {
   const config = gitConfigFile(root)
   let url = null
   try {
     url = config ? remoteUrl(readFileSync(config, 'utf8')) : null
   } catch {}
-  return normalizeRemote(url) ?? pathKey(root)
+  return normalizeRemote(url) ?? pathKey(mainWorktree(root, config) ?? root)
 }
 
 /**

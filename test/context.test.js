@@ -57,14 +57,41 @@ test('dream resolves acronyms, links shared entities and flags contradictions', 
 })
 
 test('look-alike facts are queued for review and can be merged', async () => {
+  // A low dedupe threshold stands in for embeddings, which score paraphrases close.
   const { brain } = testBrain(tempDir(), { brain: { dedupeThreshold: 0.3 } })
-  const stain = brain.remember({ question: 'How do I return a shirt due to a stain?', answer: 'Refund the stained item.' })
-  const size = brain.remember({ question: 'How do I return a shirt due to the wrong size?', answer: 'Exchange it for another size.' })
-  assert.ok(size.proposalId)
-  const applied = brain.review({ action: 'apply', id: size.proposalId })
-  assert.equal(applied.into, stain.id)
+  const editor = brain.remember({ question: 'Which editor does the user prefer?', answer: 'Vim' })
+  const favorite = brain.remember({ question: "What is the user's favorite code editor?", answer: 'VS Code' })
+  assert.ok(favorite.proposalId)
+  const applied = brain.review({ action: 'apply', id: favorite.proposalId })
+  assert.equal(applied.into, editor.id)
   assert.equal(brain.stats().counts.neurons, 1)
   brain.close()
+})
+
+test('parallel facts and other questions about the same thing queue no look-alike review', async () => {
+  const pairs = [
+    ['Who owns the inventory service?', 'Priya', 'Who owns the billing service?', 'Marta'],
+    ["How often is the order-api service's database backed up?", 'Every 6 hours.', "How often is the user-api service's database backed up?", 'Every 12 hours.'],
+    ["What is Ana's email address?", 'ana@acme.dev', "What is Luis's email address?", 'luis@acme.dev'],
+    ['¿En qué puerto escucha el servicio de pagos?', '8010', '¿En qué puerto escucha el servicio de envíos?', '8011'],
+    ['How do I return a shirt due to a stain?', 'Refund the stained item.', 'How do I return a shirt due to the wrong size?', 'Exchange it for another size.'],
+    ['Which port does the search service listen on?', '8002', 'Who owns the search service?', 'Jorge'],
+    ['Where does the chat service run?', 'Fly.io', 'Who owns the chat service?', 'Ana'],
+  ]
+  // One memory per pair. Known gap: the same question about another thing in
+  // another language ("Which port…" and "¿En qué puerto…") still gets a review.
+  for (const [q1, a1, q2, a2] of pairs) {
+    const { brain } = testBrain(tempDir(), { brain: { dedupeThreshold: 0.3 } })
+    const first = brain.remember({ question: q1, answer: a1 })
+    const second = brain.remember({ question: q2, answer: a2 })
+    assert.equal(second.created, true, q2)
+    assert.equal(second.proposalId, undefined, q2)
+    assert.doesNotMatch(String(second.note ?? ''), /similar question/, q2)
+    assert.equal((await brain.recall(q1)).answer, a1, q1)
+    assert.ok(first.id)
+    assert.equal(brain.review({ action: 'list' }).proposals.filter((p) => p.kind === 'lookalike').length, 0, q2)
+    brain.close()
+  }
 })
 
 test('LLM answers can be held for review instead of stored', async () => {
